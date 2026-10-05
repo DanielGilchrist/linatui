@@ -7,14 +7,19 @@ use ratatui::text::{Line, Span};
 
 use crate::api::{Priority, Rgb, StateType};
 
+const ACCENT_COLOUR: Color = Color::Yellow;
+
+pub const TEXT: Style = Style::new().fg(Color::Reset);
+pub const TITLE: Style = Style::new().fg(Color::Reset).add_modifier(Modifier::BOLD);
+
+static MODE: OnceLock<ColourMode> = OnceLock::new();
+static OVERRIDES: OnceLock<Overrides> = OnceLock::new();
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColourMode {
     Ansi,
     Monochrome,
 }
-
-static MODE: OnceLock<ColourMode> = OnceLock::new();
-static OVERRIDES: OnceLock<Overrides> = OnceLock::new();
 
 pub fn init(mode: ColourMode) {
     let _ = MODE.set(mode);
@@ -173,11 +178,6 @@ fn coloured(colour: Color) -> Color {
         ColourMode::Monochrome => Color::Reset,
     }
 }
-
-const ACCENT_COLOUR: Color = Color::Yellow;
-
-pub const TEXT: Style = Style::new().fg(Color::Reset);
-pub const TITLE: Style = Style::new().fg(Color::Reset).add_modifier(Modifier::BOLD);
 
 pub fn dim() -> Style {
     match overrides().and_then(|overrides| overrides.dim) {

@@ -586,8 +586,8 @@ mod tests {
     #[test]
     fn profile_urls_render_as_mentions() {
         assert_eq!(
-            lines("ping https://linear.app/dans-donuts/profiles/danniieelg please"),
-            vec!["ping @danniieelg please"]
+            lines("ping https://linear.app/dans-donuts/profiles/ash please"),
+            vec!["ping @ash please"]
         );
     }
 

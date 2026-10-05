@@ -12,7 +12,11 @@ use crate::tui::layout;
 
 pub enum Footer {
     Find(FindBar),
-    Normal { left: FooterLeft, workspace: String },
+    Normal {
+        left: FooterLeft,
+        unread: usize,
+        workspace: String,
+    },
 }
 
 pub enum FindBar {
@@ -31,7 +35,8 @@ pub enum FindBar {
 }
 
 pub enum FooterLeft {
-    Status { text: String, is_error: bool },
+    Status { text: String },
+    Error { text: String, hint: String },
     Hint { text: String },
 }
 
@@ -40,9 +45,13 @@ pub fn render(frame: &mut Frame, area: Rect, footer: Footer) {
         Footer::Find(find) => {
             frame.render_widget(Paragraph::new(find_bar(find)), area);
         }
-        Footer::Normal { left, workspace } => {
-            let [left_area, right_area] =
-                layout::split_footer(area, format::width(&workspace) as u16 + 1);
+        Footer::Normal {
+            left,
+            unread,
+            workspace,
+        } => {
+            let right = right_line(unread, workspace);
+            let [left_area, right_area] = layout::split_footer(area, right.width() as u16 + 1);
 
             frame.render_widget(
                 Paragraph::new(left_line(left, left_area.width as usize)),
@@ -50,23 +59,44 @@ pub fn render(frame: &mut Frame, area: Rect, footer: Footer) {
             );
 
             frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(workspace, theme::workspace())))
-                    .alignment(Alignment::Right),
+                Paragraph::new(right).alignment(Alignment::Right),
                 right_area,
             );
         }
     }
 }
 
+fn right_line(unread: usize, workspace: String) -> Line<'static> {
+    let mut spans = Vec::new();
+
+    if unread > 0 {
+        spans.push(Span::styled(
+            format!(" ✗ {unread} "),
+            theme::error().add_modifier(Modifier::REVERSED),
+        ));
+        spans.push(Span::raw(" "));
+    }
+
+    spans.push(Span::styled(workspace, theme::workspace()));
+
+    Line::from(spans)
+}
+
 fn left_line(left: FooterLeft, width: usize) -> Line<'static> {
     match left {
-        FooterLeft::Status { text, is_error } => {
-            let style = if is_error {
-                theme::error()
-            } else {
-                theme::accent()
-            };
-            Line::from(Span::styled(format::fit(&format!(" {text}"), width), style))
+        FooterLeft::Status { text } => Line::from(Span::styled(
+            format::fit(&format!(" {text}"), width),
+            theme::accent(),
+        )),
+        FooterLeft::Error { text, hint } => {
+            let hint = format!("  {hint}");
+            let room = width.saturating_sub(format::width(&hint));
+            let text = format::fit(&format!(" ✗ {text}"), room);
+
+            Line::from(vec![
+                Span::styled(text, theme::error()),
+                Span::styled(hint, theme::dim()),
+            ])
         }
         FooterLeft::Hint { text } => Line::from(Span::styled(
             format::fit(&format!(" {text}"), width),

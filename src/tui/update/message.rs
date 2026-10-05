@@ -11,7 +11,8 @@ use crate::api::{
     TeamId, User,
 };
 use crate::store::Account;
-use crate::tui::app::{App, AuthState};
+use crate::tui::accounts::{self, AccountOrigin, AuthState, CheckOutcome};
+use crate::tui::app::App;
 use crate::tui::cache::Stale;
 use crate::tui::feed::{FeedKey, FeedRequest};
 use crate::tui::focus::{Cursor, DetailView, Focus, LeftPanel, Reveal, Scroll};
@@ -20,6 +21,7 @@ use crate::tui::message::{
     RuntimeCommand, StoreCommand,
 };
 use crate::tui::overlay::{LabelResults, Overlay, PickerKind};
+use crate::tui::problems::{self, Remedy, Report};
 use crate::tui::status::Status;
 use crate::tui::view::ViewKind;
 
@@ -91,7 +93,10 @@ enum Transition {
         status: Option<Status>,
         on_detail: bool,
     },
-    AccountAdded(Box<Account>),
+    AccountAdded {
+        account: Box<Account>,
+        origin: AccountOrigin,
+    },
     LoginSucceeded(Credential),
     TokenRefreshed {
         workspace_key: String,
@@ -99,6 +104,11 @@ enum Transition {
     },
     RefreshFailed {
         workspace_key: String,
+    },
+    AccountChecked {
+        workspace_key: String,
+        credential: Credential,
+        outcome: CheckOutcome,
     },
     Failed {
         target: FailureTarget,
@@ -209,7 +219,7 @@ fn reduce(app: &App, msg: Message) -> Transition {
             reveal: Reveal::Keep,
             status: None,
         },
-        Message::AccountAdded { account } => Transition::AccountAdded(account),
+        Message::AccountAdded { account, origin } => Transition::AccountAdded { account, origin },
         Message::LoginSucceeded { credential } => Transition::LoginSucceeded(credential),
         Message::TokenRefreshed {
             workspace_key,
@@ -219,6 +229,15 @@ fn reduce(app: &App, msg: Message) -> Transition {
             credential,
         },
         Message::RefreshFailed { workspace_key } => Transition::RefreshFailed { workspace_key },
+        Message::AccountChecked {
+            workspace_key,
+            credential,
+            outcome,
+        } => Transition::AccountChecked {
+            workspace_key,
+            credential,
+            outcome,
+        },
         Message::Failed { target, error } => Transition::Failed { target, error },
     }
 }
@@ -431,14 +450,15 @@ fn commit(app: &mut App, transition: Transition) -> Commands {
                 reveal,
             }))
         }
-        Transition::AccountAdded(account) => {
-            let account = *account;
-            app.session.upsert_account(account.clone());
-            Commands::runtime(RuntimeCommand::SwitchWorkspace(Box::new(account)))
+        Transition::AccountAdded { account, origin } => {
+            accounts::commit_added(app, account, origin)
         }
         Transition::LoginSucceeded(credential) => {
             app.ui.status = Some(Status::ConnectingWorkspace);
-            Commands::runtime(RuntimeCommand::AddAccount { credential })
+            Commands::runtime(RuntimeCommand::AddAccount {
+                credential,
+                origin: AccountOrigin::Saved,
+            })
         }
         Transition::TokenRefreshed {
             workspace_key,
@@ -457,7 +477,22 @@ fn commit(app: &mut App, transition: Transition) -> Commands {
         Transition::RefreshFailed { workspace_key } => {
             if is_active_workspace(app, &workspace_key) {
                 app.session.expired();
+                problems::report(
+                    app,
+                    Report::new("Your browser sign-in expired and could not be refreshed")
+                        .with_detail("Sign in with the browser again from the workspaces picker."),
+                    Remedy::Workspaces,
+                );
             }
+
+            Commands::default()
+        }
+        Transition::AccountChecked {
+            workspace_key,
+            credential,
+            outcome,
+        } => {
+            accounts::commit_checked(app, &workspace_key, &credential, outcome);
 
             Commands::default()
         }
@@ -541,29 +576,28 @@ fn revealed_view(
 }
 
 fn commit_failure(app: &mut App, target: FailureTarget, error: RequestError) -> Commands {
-    let (error, command) = match error {
-        RequestError::Unauthorised(message) => (message, reauthenticate(app)),
-        RequestError::Other(message) => (message, Commands::default()),
+    if let FailureTarget::AddAccount(origin) = target {
+        return accounts::commit_add_failure(app, origin, error);
+    }
+
+    let (report, remedy, command) = match error {
+        RequestError::Unauthorised(report) => (report, Remedy::Workspaces, reauthenticate(app)),
+        RequestError::Other(report) => (report, Remedy::None, Commands::default()),
     };
+    let summary = report.summary.clone();
 
     match target {
-        FailureTarget::Session => app.workspace.session.fail(error.clone()),
-        FailureTarget::Feed(key) => app.workspace.feeds.get_or_default(&key).fail(error.clone()),
-        FailureTarget::Inbox => app.workspace.inbox.fail(error.clone()),
-        FailureTarget::CustomViews => app.workspace.saved_views.views.fail(error.clone()),
-        FailureTarget::Teams => app.workspace.teams.teams.fail(error.clone()),
-        FailureTarget::Detail => app.workspace.fail_detail(error.clone()),
+        FailureTarget::Session => app.workspace.session.fail(summary),
+        FailureTarget::Feed(key) => app.workspace.feeds.get_or_default(&key).fail(summary),
+        FailureTarget::Inbox => app.workspace.inbox.fail(summary),
+        FailureTarget::CustomViews => app.workspace.saved_views.views.fail(summary),
+        FailureTarget::Teams => app.workspace.teams.teams.fail(summary),
+        FailureTarget::Detail => app.workspace.fail_detail(summary),
         FailureTarget::States { team_id } => {
-            app.workspace
-                .states
-                .get_or_default(&team_id)
-                .fail(error.clone());
+            app.workspace.states.get_or_default(&team_id).fail(summary);
         }
         FailureTarget::Members { team_id } => {
-            app.workspace
-                .members
-                .get_or_default(&team_id)
-                .fail(error.clone());
+            app.workspace.members.get_or_default(&team_id).fail(summary);
         }
         FailureTarget::UserSearch => stop_assign_picker(app.picker_mut()),
         FailureTarget::LabelSearch => {
@@ -572,7 +606,7 @@ fn commit_failure(app: &mut App, target: FailureTarget, error: RequestError) -> 
             }
         }
         FailureTarget::Compose(recovery) => {
-            app.ui.status = Some(Status::Error(error));
+            report_failure(app, report, remedy);
 
             if command.is_empty() {
                 return recover_compose(app, *recovery).into();
@@ -582,12 +616,22 @@ fn commit_failure(app: &mut App, target: FailureTarget, error: RequestError) -> 
 
             return command;
         }
-        FailureTarget::Ephemeral => {}
+        FailureTarget::AddAccount(_) | FailureTarget::Ephemeral => {}
     }
 
-    app.ui.status = Some(Status::Error(error));
+    report_failure(app, report, remedy);
 
     command
+}
+
+fn report_failure(app: &mut App, report: Report, remedy: Remedy) {
+    let refreshing = matches!(app.session.auth(), AuthState::Refreshing { .. });
+
+    if remedy == Remedy::Workspaces && refreshing {
+        return;
+    }
+
+    problems::report(app, report, remedy);
 }
 
 fn recoverable(app: &App, recovery: ComposeRecovery) -> Option<ComposeRecovery> {

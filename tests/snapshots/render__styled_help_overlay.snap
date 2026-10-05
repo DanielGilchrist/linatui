@@ -98,22 +98,22 @@ expression: "render_styled_to_string(&mut app, 84, 24)"
     [34] fg=Some(Reset) bg=Some(Reset) mod=NONE "  go to                  "
     [59] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-└───────────────────────│      tab  panel                  │                       │
+└───────────────────────│        w  workspaces             │                       │
     [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "└───────────────────────"
+    [24] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│        w"
+    [34] fg=Some(Reset) bg=Some(Reset) mod=NONE "  workspaces             "
+    [59] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+┌Saved Views────────────│        !  problems               │                       │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "┌Saved Views────────────"
+    [24] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│        !"
+    [34] fg=Some(Reset) bg=Some(Reset) mod=NONE "  problems               "
+    [59] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+│⠋  Loading…            │      tab  panel                  │                       │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "│⠋  Loading…"
     [24] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│      tab"
     [34] fg=Some(Reset) bg=Some(Reset) mod=NONE "  panel                  "
-    [59] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-┌Saved Views────────────│shift+tab  panel                  │                       │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "┌Saved Views────────────"
-    [24] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│shift+tab"
-    [34] fg=Some(Reset) bg=Some(Reset) mod=NONE "  panel                  "
-    [59] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-│⠋  Loading…            │        ?  help                   │                       │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "│⠋  Loading…"
-    [24] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│        ?"
-    [34] fg=Some(Reset) bg=Some(Reset) mod=NONE "  help                   "
     [59] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
 └───────────────────────└──────────────────────────────────┘                       │
@@ -129,6 +129,6 @@ expression: "render_styled_to_string(&mut app, 84, 24)"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
 └──────────────────────────────┘└──────────────────────────────────────────────────┘
     [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "└──────────────────────────────┘└──────────────────────────────────────────────────┘"
- j move   tab section   enter run   esc close                           connecting…
+ j move   tab section   enter run   esc close                    Test · connecting…
     [0] fg=Some(Reset) bg=Some(Reset) mod=DIM " j move   tab section   enter run   esc close"
-    [72] fg=Some(Cyan) bg=Some(Reset) mod=NONE "connecting… "
+    [65] fg=Some(Cyan) bg=Some(Reset) mod=NONE "Test · connecting… "

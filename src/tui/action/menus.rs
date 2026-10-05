@@ -59,6 +59,8 @@ pub const TEAMS_MENU: &[Action] = &[
 
 pub const GLOBAL_MENU: &[Action] = &[
     Action::GoPrefix,
+    Action::Workspaces,
+    Action::Problems,
     Action::NextPanel,
     Action::PrevPanel,
     Action::Help,

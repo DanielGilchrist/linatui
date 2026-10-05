@@ -18,11 +18,11 @@ expression: "render_to_string(&mut app, 84, 24)"
 └───────────────────────│        r  reload                 │                       │
 ┌Recently viewed────────│Global                            │                       │
 │Issues you open land he│        g  go to                  │                       │
-└───────────────────────│      tab  panel                  │                       │
-┌Saved Views────────────│shift+tab  panel                  │                       │
-│⠋  Loading…            │        ?  help                   │                       │
+└───────────────────────│        w  workspaces             │                       │
+┌Saved Views────────────│        !  problems               │                       │
+│⠋  Loading…            │      tab  panel                  │                       │
 └───────────────────────└──────────────────────────────────┘                       │
 ┌Teams─────────────────────────┐│                                                  │
 │⠋  Loading…                   ││                                                  │
 └──────────────────────────────┘└──────────────────────────────────────────────────┘
- j move   tab section   enter run   esc close                           connecting…
+ j move   tab section   enter run   esc close                    Test · connecting…

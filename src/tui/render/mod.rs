@@ -5,12 +5,14 @@ use ratatui::{
     Frame,
 };
 
+use super::accounts::{Active, SessionState};
 use super::action;
-use super::app::{Active, App, Ui, Zoom};
+use super::app::{App, Ui, Zoom};
 use super::feed::{Feed, FeedKey, FeedStore};
 use super::focus::{DetailView, Focus, LeftPanel, Scroll, PANELS};
 use super::layout;
 use super::overlay::{Menu, ModalOverlay, Overlay, Picker, PrefixUnder, Search};
+use super::problems::{Problems, Remedy};
 use super::spinner::Spinner;
 use super::view::{ViewKind, Views};
 use super::workspace::{ImageStore, WorkspaceData};
@@ -61,21 +63,11 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     }
 
     render_footer(app, frame, footer);
-    let overlay_in_flight = app.overlay_in_flight();
-    let mut overlay = app.take_overlay();
-    let spinner = app.ui.spinner;
-    let (feeds, images) = app.workspace.overlay_render_parts();
 
-    let drawn = render_overlay(
-        &mut overlay,
-        feeds,
-        images,
-        OverlayProps {
-            in_flight: overlay_in_flight,
-            spinner,
-        },
-        frame,
-    );
+    let in_flight = app.overlay_in_flight();
+    let mut overlay = app.take_overlay();
+    let drawn = render_overlay(&mut overlay, &OverlayData::new(app, in_flight), frame);
+
     app.set_overlay(overlay);
     app.ui.drawn_images.extend(drawn);
 }
@@ -95,23 +87,49 @@ fn render_zoomed(app: &mut App, frame: &mut Frame, area: Rect) {
     app.ui.viewport = rows;
 }
 
-#[derive(Clone, Copy)]
-struct OverlayProps {
-    in_flight: bool,
+struct OverlayData<'a> {
+    feeds: &'a FeedStore,
+    images: &'a ImageStore,
+    problems: &'a Problems,
+    session: &'a SessionState,
+    now: Timestamp,
     spinner: Spinner,
+    in_flight: bool,
+}
+
+impl<'a> OverlayData<'a> {
+    fn new(app: &'a App, in_flight: bool) -> Self {
+        let (feeds, images) = app.workspace.overlay_render_parts();
+
+        Self {
+            feeds,
+            images,
+            problems: &app.ui.problems,
+            session: &app.session,
+            now: app.now,
+            spinner: app.ui.spinner,
+            in_flight,
+        }
+    }
 }
 
 fn render_overlay(
     overlay: &mut Overlay,
-    feeds: &FeedStore,
-    images: &ImageStore,
-    props: OverlayProps,
+    data: &OverlayData,
     frame: &mut Frame,
 ) -> Option<DrawnImage> {
     use ratatui::widgets::Clear;
 
     let frame_area = frame.area();
-    let OverlayProps { in_flight, spinner } = props;
+    let OverlayData {
+        feeds,
+        images,
+        problems,
+        session,
+        now,
+        spinner,
+        in_flight,
+    } = *data;
 
     match overlay {
         Overlay::Picker(picker) => render_picker(picker, in_flight, spinner, frame),
@@ -160,10 +178,16 @@ fn render_overlay(
             overlays::labels::render(labels, spinner, frame, area);
         }
         Overlay::Workspaces(workspaces) => {
-            let area = overlays::workspaces::area(frame_area);
+            let area = overlays::workspaces::area(workspaces, frame_area);
 
             frame.render_widget(Clear, area);
-            overlays::workspaces::render(workspaces, frame, area);
+            overlays::workspaces::render(workspaces, session, spinner, frame, area);
+        }
+        Overlay::Problems(view) => {
+            let area = overlays::problems::area(frame_area);
+
+            frame.render_widget(Clear, area);
+            overlays::problems::render(view, problems, now, frame, area);
         }
         Overlay::Image(view) => {
             let area = Rect {
@@ -520,9 +544,11 @@ fn footer_state(app: &App) -> surfaces::footer::Footer {
         return Footer::Find(find);
     }
 
-    let workspace = match app.workspace.session.value() {
-        Some(session) => format!("{} · @{} ", session.org_name, session.user.display_name),
-        None => "connecting… ".to_string(),
+    let workspace = match (app.workspace.session.value(), app.session.active_label()) {
+        (Some(session), _) => format!("{} · @{} ", session.org_name, session.user.display_name),
+        (None, Some(label)) if app.workspace.session.is_failed() => format!("{label} "),
+        (None, Some(label)) => format!("{label} · connecting… "),
+        (None, None) => String::new(),
     };
 
     let error = app
@@ -535,24 +561,21 @@ fn footer_state(app: &App) -> surfaces::footer::Footer {
     let left = match (app.session.active(), error) {
         (Active::None, _) => FooterLeft::Status {
             text: "Not connected  ·  press w to add a workspace".to_string(),
-            is_error: false,
         },
-        (Active::Unauthenticated { .. }, _) => FooterLeft::Status {
-            text: "Session expired  ·  press w to sign in again".to_string(),
-            is_error: true,
+        (Active::Unauthenticated { .. }, _) => FooterLeft::Error {
+            text: rejection_text(app),
+            hint: "w workspaces  ! details".to_string(),
         },
-        (_, Some(text)) => FooterLeft::Status {
+        (_, Some(text)) => FooterLeft::Error {
             text,
-            is_error: true,
+            hint: "! details".to_string(),
         },
         (Active::Refreshing { .. }, None) => FooterLeft::Status {
             text: "Refreshing your session…".to_string(),
-            is_error: false,
         },
         (Active::Authenticated { .. }, None) => match &app.ui.status {
             Some(status) => FooterLeft::Status {
                 text: status.to_string(),
-                is_error: status.is_error(),
             },
             None => FooterLeft::Hint {
                 text: footer_hint(app),
@@ -560,7 +583,28 @@ fn footer_state(app: &App) -> surfaces::footer::Footer {
         },
     };
 
-    Footer::Normal { left, workspace }
+    Footer::Normal {
+        left,
+        unread: app.ui.problems.unread(),
+        workspace,
+    }
+}
+
+fn rejection_text(app: &App) -> String {
+    let latest = app
+        .ui
+        .problems
+        .entries()
+        .iter()
+        .find(|problem| problem.remedy() == Remedy::Workspaces);
+
+    match latest {
+        Some(problem) => problem.headline(),
+        None => match app.session.active_label() {
+            Some(label) => format!("{label}: Linear rejected the credentials"),
+            None => "Linear rejected the credentials".to_string(),
+        },
+    }
 }
 
 fn find_bar_state(app: &App) -> Option<surfaces::footer::FindBar> {
@@ -612,7 +656,27 @@ fn footer_hint(app: &App) -> String {
         Overlay::Editor(_) => return action::EDITOR.hint_bar(action::EDITOR_HINTS),
         Overlay::Reactions(_) => return action::REACTIONS.hint_bar(action::REACTIONS_HINTS),
         Overlay::Labels(_) => return action::LABELS.hint_bar(action::LABELS_HINTS),
-        Overlay::Workspaces(_) => return action::WORKSPACES.hint_bar(action::WORKSPACES_HINTS),
+        Overlay::Workspaces(workspaces) => {
+            return match workspaces.removing() {
+                Some(_) => action::REMOVE.hint_bar(action::REMOVE_HINTS),
+                None => action::WORKSPACES.hint_bar(action::WORKSPACES_HINTS),
+            }
+        }
+        Overlay::Problems(view) => {
+            let fixable = view
+                .state
+                .selected()
+                .and_then(|index| app.ui.problems.get(index))
+                .is_some_and(|problem| problem.remedy() == Remedy::Workspaces);
+
+            let hints = if fixable {
+                action::PROBLEMS_FIX_HINTS
+            } else {
+                action::PROBLEMS_HINTS
+            };
+
+            return action::PROBLEMS.hint_bar(hints);
+        }
         Overlay::Image(_) => return action::IMAGE.hint_bar(action::IMAGE_HINTS),
         Overlay::Find(_) | Overlay::None => {}
     }

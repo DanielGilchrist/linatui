@@ -15,9 +15,10 @@ use super::nav::{
 use crate::api::Credential;
 use crate::api::IssueRef;
 use crate::api::IssueUpdate;
+use crate::tui::accounts::AccountOrigin;
 use crate::tui::action::{
     self, Action, ConfirmInput, EditorInput, ImageInput, InputInput, LabelsInput, MenuInput,
-    PickerInput, ReactionInput, WorkspacesInput,
+    PickerInput, ReactionInput,
 };
 use crate::tui::app::App;
 use crate::tui::feed::FeedKey;
@@ -26,72 +27,12 @@ use crate::tui::message::{ApiCommand, Commands, Effect, Effects, RuntimeCommand}
 use crate::tui::overlay::{
     AssignOptions, Compose, Confirm, Editor, Find, ImageView, Input, InputPurpose, LabelResults,
     Labels, Menu, ModalOverlay, Overlay, Picker, PickerAction, PickerKind, Prefix, PrefixUnder,
-    Reactions, Search, SearchPhase, WorkspaceRow, Workspaces,
+    Reactions, Search, SearchPhase,
 };
 use crate::tui::status::Status;
+use crate::tui::{accounts, problems};
 
-pub(super) enum StatusEdit {
-    Keep,
-    Set(Status),
-}
-
-pub(super) enum Outcome {
-    Set {
-        overlay: Overlay,
-        commands: Commands,
-        status: StatusEdit,
-    },
-    Act {
-        under: Overlay,
-        action: Action,
-    },
-}
-
-impl Outcome {
-    fn set(overlay: Overlay) -> Self {
-        Outcome::Set {
-            overlay,
-            commands: Commands::default(),
-            status: StatusEdit::Keep,
-        }
-    }
-
-    fn close() -> Self {
-        Self::set(Overlay::None)
-    }
-
-    fn with(overlay: Overlay, commands: impl Into<Commands>) -> Self {
-        Outcome::Set {
-            overlay,
-            commands: commands.into(),
-            status: StatusEdit::Keep,
-        }
-    }
-
-    fn dismiss(commands: impl Into<Commands>) -> Self {
-        Self::with(Overlay::None, commands)
-    }
-
-    fn act(under: Overlay, action: Action) -> Self {
-        Outcome::Act { under, action }
-    }
-
-    fn set_reporting(overlay: Overlay, status: Status) -> Self {
-        Outcome::Set {
-            overlay,
-            commands: Commands::default(),
-            status: StatusEdit::Set(status),
-        }
-    }
-
-    fn dismiss_reporting(commands: impl Into<Commands>, status: Status) -> Self {
-        Outcome::Set {
-            overlay: Overlay::None,
-            commands: commands.into(),
-            status: StatusEdit::Set(status),
-        }
-    }
-}
+use super::{Outcome, StatusEdit};
 
 pub(super) fn apply_outcome(app: &mut App, outcome: Outcome) -> Commands {
     match outcome {
@@ -382,12 +323,14 @@ fn submit_input(app: &mut App, input: Input) -> Outcome {
         InputPurpose::AddWorkspaceKey => Outcome::dismiss_reporting(
             Commands::runtime(RuntimeCommand::AddAccount {
                 credential: Credential::PersonalKey(query),
+                origin: AccountOrigin::Saved,
             }),
             Status::ConnectingWorkspace,
         ),
         InputPurpose::AddWorkspaceEnvVar => Outcome::dismiss_reporting(
             Commands::runtime(RuntimeCommand::AddAccount {
                 credential: Credential::EnvVar(query),
+                origin: AccountOrigin::Saved,
             }),
             Status::ConnectingWorkspace,
         ),
@@ -717,61 +660,6 @@ fn search_labels(mut labels: Labels) -> Outcome {
     )
 }
 
-pub(super) fn apply_workspaces(
-    app: &mut App,
-    mut workspaces: Workspaces,
-    key: KeyEvent,
-) -> Outcome {
-    let Some(input) = WorkspacesInput::from_key(key) else {
-        return Outcome::set(Overlay::Workspaces(workspaces));
-    };
-
-    let len = workspaces.rows.len();
-
-    match input {
-        WorkspacesInput::Next => {
-            navigate_list(&mut workspaces.state, len, Direction::Next);
-            Outcome::set(Overlay::Workspaces(workspaces))
-        }
-        WorkspacesInput::Prev => {
-            navigate_list(&mut workspaces.state, len, Direction::Prev);
-            Outcome::set(Overlay::Workspaces(workspaces))
-        }
-        WorkspacesInput::Cancel => Outcome::set_reporting(Overlay::None, Status::Cancelled),
-        WorkspacesInput::Accept => match workspaces.selected() {
-            Some(WorkspaceRow::Account { key, .. }) => {
-                let key = key.clone();
-                let account = app
-                    .session
-                    .accounts()
-                    .iter()
-                    .find(|a| a.workspace_key == key)
-                    .cloned();
-
-                match account {
-                    Some(account) => Outcome::dismiss(Commands::runtime(
-                        RuntimeCommand::SwitchWorkspace(Box::new(account)),
-                    )),
-                    None => Outcome::close(),
-                }
-            }
-            Some(WorkspaceRow::AddBrowser) => Outcome::dismiss_reporting(
-                Commands::runtime(RuntimeCommand::BeginLogin),
-                Status::AwaitingBrowser,
-            ),
-            Some(WorkspaceRow::AddKey) => Outcome::set(Overlay::Input(Input::new(
-                InputPurpose::AddWorkspaceKey,
-                "Paste a Linear API key",
-            ))),
-            Some(WorkspaceRow::AddEnvVar) => Outcome::set(Overlay::Input(Input::new(
-                InputPurpose::AddWorkspaceEnvVar,
-                "Environment variable name",
-            ))),
-            None => Outcome::close(),
-        },
-    }
-}
-
 pub(super) fn apply_action(app: &mut App, action: Action) -> Effects {
     app.ui.status = None;
 
@@ -859,8 +747,9 @@ pub(super) fn apply_action(app: &mut App, action: Action) -> Effects {
         }
         Action::ViewImage => open_image_view(app).write(app),
         Action::ToggleImages => toggle_images(app).write(app),
-        Action::Workspaces => {
-            super::open_workspaces(app);
+        Action::Workspaces => accounts::open_picker(app),
+        Action::Problems => {
+            problems::open(app);
             Effects::default()
         }
     }

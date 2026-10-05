@@ -25,4 +25,4 @@ expression: "render_to_string(&mut app, 84, 24)"
 │                              ││                                                  │
 │                              ││                                                  │
 └──────────────────────────────┘└──────────────────────────────────────────────────┘
- Linear is unreachable                                          Dan's Donuts · @dan
+ ✗ Linear is unreachable  ! details                        ✗ 1  Dan's Donuts · @dan

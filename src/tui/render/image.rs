@@ -15,6 +15,11 @@ use ratatui::layout::Size;
 use ratatui_image::picker::Picker;
 use ratatui_image::sliced::SlicedProtocol;
 
+const MAX_EDGE: u32 = 1600;
+const MAX_DECODED_EDGE: u32 = 12_000;
+const MAX_DECODE_ALLOCATION: u64 = 256 * 1024 * 1024;
+const KEPT_SIZES: usize = 4;
+
 static PICKER: OnceLock<Picker> = OnceLock::new();
 
 pub fn init(picker: Picker) {
@@ -24,12 +29,6 @@ pub fn init(picker: Picker) {
 fn picker() -> &'static Picker {
     PICKER.get_or_init(Picker::halfblocks)
 }
-
-const MAX_EDGE: u32 = 1600;
-
-const MAX_DECODED_EDGE: u32 = 12_000;
-
-const MAX_DECODE_ALLOCATION: u64 = 256 * 1024 * 1024;
 
 pub fn decode(bytes: &[u8]) -> Option<DynamicImage> {
     let mut limits = Limits::default();
@@ -160,8 +159,6 @@ pub struct EncodeRequest {
     pub size: Size,
     pub source: Arc<DynamicImage>,
 }
-
-const KEPT_SIZES: usize = 4;
 
 pub struct Loaded {
     source: Arc<DynamicImage>,

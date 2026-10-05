@@ -1,5 +1,6 @@
 use ratatui::widgets::ListState;
 
+use super::accounts::SessionState;
 use super::cache::{CacheStatus, Remote};
 use super::feed::{FeedKey, FeedRequest, FeedStore};
 use super::focus::{
@@ -11,6 +12,7 @@ use super::overlay::{
     AssignOptions, Confirm, Editor, Find, Input, Labels, Menu, Overlay, Picker, PickerKind, Prefix,
     Search, SearchPhase,
 };
+use super::problems::{Problems, ProblemsView};
 use super::render::image::DrawnImage;
 use super::saved_views::ViewSurface;
 use super::spinner::Spinner;
@@ -18,40 +20,19 @@ use super::status::Status;
 use super::view::{View, ViewKind, Views};
 use super::workspace::{TeamsPanel, WorkspaceData};
 use crate::api::{
-    Credential, IssueDetail, IssueId, IssueRef, IssueSummary, NotificationItem, OAuthToken, Page,
-    TeamId, Timestamp,
+    IssueDetail, IssueId, IssueRef, IssueSummary, NotificationItem, Page, TeamId, Timestamp,
 };
-use crate::store::{Account, PersistedCache};
+use crate::store::PersistedCache;
 
 pub const SCROLL_STEP: usize = 2;
 pub const RECENT_CAP: usize = 50;
-const REFRESH_SKEW_SECS: i64 = 60;
-const REFRESH_DEADLINE_SECS: i64 = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthState {
-    Authenticated,
-    Refreshing { since: Timestamp },
-    Unauthenticated,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Active {
-    None,
-    Authenticated { workspace: String },
-    Refreshing { workspace: String, since: Timestamp },
-    Unauthenticated { workspace: String },
-}
-
-impl Active {
-    pub fn workspace(&self) -> Option<&str> {
-        match self {
-            Active::None => None,
-            Active::Authenticated { workspace }
-            | Active::Unauthenticated { workspace }
-            | Active::Refreshing { workspace, .. } => Some(workspace),
-        }
-    }
+pub enum Activity {
+    Overlay,
+    Images,
+    AccountChecks,
+    Focus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +93,7 @@ pub struct Ui {
     pub zoom: Zoom,
     focus: Focus,
     pub status: Option<Status>,
+    pub problems: Problems,
     pub spinner: Spinner,
     pub viewport: usize,
     pub detail_scroll_max: usize,
@@ -120,148 +102,6 @@ pub struct Ui {
     overlay: Overlay,
     pub find_query: Option<String>,
     pub drawn_images: Vec<DrawnImage>,
-}
-
-pub struct SessionState {
-    accounts: Vec<Account>,
-    active: Active,
-}
-
-impl SessionState {
-    fn new() -> Self {
-        Self {
-            accounts: Vec::new(),
-            active: Active::None,
-        }
-    }
-
-    pub fn auth(&self) -> AuthState {
-        match &self.active {
-            Active::Authenticated { .. } => AuthState::Authenticated,
-            Active::Refreshing { since, .. } => AuthState::Refreshing { since: *since },
-            Active::None | Active::Unauthenticated { .. } => AuthState::Unauthenticated,
-        }
-    }
-
-    pub fn active(&self) -> &Active {
-        &self.active
-    }
-
-    pub fn accounts(&self) -> &[Account] {
-        &self.accounts
-    }
-
-    pub fn active_workspace(&self) -> Option<&str> {
-        self.active.workspace()
-    }
-
-    pub fn begin_refresh(&mut self, now: Timestamp) -> bool {
-        match &self.active {
-            Active::Authenticated { workspace } => {
-                self.active = Active::Refreshing {
-                    workspace: workspace.clone(),
-                    since: now,
-                };
-
-                true
-            }
-            Active::None | Active::Refreshing { .. } | Active::Unauthenticated { .. } => false,
-        }
-    }
-
-    pub fn authenticated(&mut self) {
-        if let Some(workspace) = self.active.workspace() {
-            self.active = Active::Authenticated {
-                workspace: workspace.to_string(),
-            };
-        }
-    }
-
-    pub fn expired(&mut self) {
-        if let Some(workspace) = self.active.workspace() {
-            self.active = Active::Unauthenticated {
-                workspace: workspace.to_string(),
-            };
-        }
-    }
-
-    pub fn set_accounts(&mut self, accounts: Vec<Account>) {
-        self.accounts = accounts;
-
-        if !self.knows_active() {
-            self.active = Active::None;
-        }
-    }
-
-    fn knows_active(&self) -> bool {
-        match self.active.workspace() {
-            Some(key) => self.accounts.iter().any(|a| a.workspace_key == key),
-            None => true,
-        }
-    }
-
-    pub fn upsert_account(&mut self, account: Account) {
-        self.accounts
-            .retain(|existing| existing.workspace_key != account.workspace_key);
-
-        self.accounts.push(account);
-    }
-
-    #[must_use]
-    pub fn activate(&mut self, workspace_key: &str) -> bool {
-        let known = self
-            .accounts
-            .iter()
-            .any(|account| account.workspace_key == workspace_key);
-
-        if known {
-            self.active = Active::Authenticated {
-                workspace: workspace_key.to_string(),
-            };
-        }
-
-        known
-    }
-
-    pub fn active_account(&self) -> Option<&Account> {
-        let key = self.active.workspace()?;
-        self.accounts
-            .iter()
-            .find(|account| account.workspace_key == key)
-    }
-
-    pub fn set_credential(&mut self, workspace_key: &str, credential: Credential) {
-        if let Some(account) = self
-            .accounts
-            .iter_mut()
-            .find(|account| account.workspace_key == workspace_key)
-        {
-            account.credential = credential;
-        }
-    }
-
-    pub fn active_oauth(&self) -> Option<&OAuthToken> {
-        match &self.active_account()?.credential {
-            Credential::OAuth(token) => Some(token),
-            Credential::PersonalKey(_) | Credential::EnvVar(_) => None,
-        }
-    }
-
-    pub fn active_refresh_token(&self) -> Option<String> {
-        self.active_oauth()?.refresh_token.clone()
-    }
-
-    pub fn refresh_token_for(&self, workspace_key: &str) -> Option<String> {
-        let account = self
-            .accounts
-            .iter()
-            .find(|account| account.workspace_key == workspace_key)?;
-
-        match &account.credential {
-            Credential::OAuth(token) => token.refresh_token.clone(),
-            Credential::PersonalKey(_) | Credential::EnvVar(_) => None,
-        }
-    }
 }
 
 pub struct App {
@@ -282,6 +122,7 @@ impl App {
                 zoom: Zoom::Normal,
                 focus: Focus::MyWork,
                 status: None,
+                problems: Problems::default(),
                 spinner: Spinner::default(),
                 viewport: 0,
                 detail_scroll_max: 0,
@@ -292,7 +133,7 @@ impl App {
                 drawn_images: Vec::new(),
             },
             workspace: WorkspaceData::new(),
-            session: SessionState::new(),
+            session: SessionState::default(),
             now: Timestamp::now(),
             should_quit: false,
         }
@@ -320,6 +161,13 @@ impl App {
     pub fn editor_mut(&mut self) -> Option<&mut Editor> {
         match &mut self.ui.overlay {
             Overlay::Editor(editor) => Some(editor),
+            _ => None,
+        }
+    }
+
+    pub fn problems_view_mut(&mut self) -> Option<&mut ProblemsView> {
+        match &mut self.ui.overlay {
+            Overlay::Problems(view) => Some(view),
             _ => None,
         }
     }
@@ -368,6 +216,7 @@ impl App {
             zoom,
             focus,
             status,
+            problems: _,
             spinner: _,
             viewport: _,
             detail_scroll_max: _,
@@ -390,39 +239,16 @@ impl App {
     }
 
     pub fn maybe_refresh_token(&mut self) -> Commands {
-        if self.session.auth() != AuthState::Authenticated {
-            return Commands::default();
-        }
-
-        let Some(token) = self.session.active_oauth() else {
-            return Commands::default();
-        };
-
-        let expiring =
-            token.refresh_token.is_some() && token.is_expiring(self.now.epoch(), REFRESH_SKEW_SECS);
-
-        let Some(workspace_key) = self.session.active_workspace().map(str::to_string) else {
-            return Commands::default();
-        };
-
-        if expiring && self.session.begin_refresh(self.now) {
-            Commands::runtime(RuntimeCommand::RefreshToken { workspace_key })
-        } else {
-            Commands::default()
+        match self.session.begin_due_refresh(self.now) {
+            Some(workspace_key) => {
+                Commands::runtime(RuntimeCommand::RefreshToken { workspace_key })
+            }
+            None => Commands::default(),
         }
     }
 
     pub fn expire_stuck_refresh(&mut self) -> bool {
-        let AuthState::Refreshing { since } = self.session.auth() else {
-            return false;
-        };
-
-        if self.now.seconds_since(since) > REFRESH_DEADLINE_SECS {
-            self.session.expired();
-            return true;
-        }
-
-        false
+        self.session.expire_stuck_refresh(self.now)
     }
 
     pub fn picker(&self) -> Option<&Picker> {
@@ -662,6 +488,7 @@ impl App {
             | Overlay::Find(_)
             | Overlay::Reactions(_)
             | Overlay::Workspaces(_)
+            | Overlay::Problems(_)
             | Overlay::Image(_) => false,
         }
     }
@@ -699,15 +526,28 @@ impl App {
             | Overlay::Find(_)
             | Overlay::Reactions(_)
             | Overlay::Workspaces(_)
+            | Overlay::Problems(_)
             | Overlay::Image(_) => {}
         }
     }
 
-    pub fn is_loading(&self) -> bool {
-        if self.overlay_in_flight() || self.workspace.images_in_flight() {
-            return true;
-        }
+    pub fn activity(&self) -> Option<Activity> {
+        [
+            self.overlay_in_flight().then_some(Activity::Overlay),
+            self.workspace
+                .images_in_flight()
+                .then_some(Activity::Images),
+            self.session
+                .checks_in_flight()
+                .then_some(Activity::AccountChecks),
+            self.focus_in_flight().then_some(Activity::Focus),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+    }
 
+    fn focus_in_flight(&self) -> bool {
         match &self.ui.focus {
             Focus::MyWork => self.panel(LeftPanel::MyWork).in_flight,
             Focus::Recent => self.panel(LeftPanel::Recent).in_flight,
@@ -822,6 +662,7 @@ impl App {
             views: _,
             zoom: _,
             status: _,
+            problems: _,
             spinner: _,
             viewport: _,
             detail_scroll_max: _,

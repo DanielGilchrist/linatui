@@ -3,7 +3,7 @@ use linear_tui::api::fixture::FixtureClient;
 use linear_tui::api::{Credential, ImageUrl, IssueRef, LinearApi, TeamId, Timestamp, ViewId};
 use linear_tui::api::{Label, LabelId, Rgb};
 use linear_tui::store::Account;
-use linear_tui::tui::app::App;
+use linear_tui::tui::app::{Activity, App};
 use linear_tui::tui::cache::Remote;
 use linear_tui::tui::feed::{Feed, FeedKey, FeedRequest};
 use linear_tui::tui::focus::{DetailFocus, LeftPanel, Origin};
@@ -36,7 +36,8 @@ fn encode_requests(commands: Commands) -> Vec<EncodeImage> {
                 Effect::Image(ImageCommand::Fetch { .. })
                 | Effect::Api(_)
                 | Effect::Store(_)
-                | Effect::Platform(_) => None,
+                | Effect::Platform(_)
+                | Effect::CheckAccount(_) => None,
             })
             .collect(),
         Commands::Runtime(_) => Vec::new(),
@@ -1288,7 +1289,11 @@ async fn a_pending_encode_is_requested_once_across_frames() -> TestResult {
 
     render_to_string(&mut app, 90, 24);
     assert_eq!(requests(&mut app), 1);
-    assert!(app.is_loading(), "the spinner ticks while the encode runs");
+    assert_eq!(
+        app.activity(),
+        Some(Activity::Images),
+        "the spinner ticks while the encode runs"
+    );
 
     render_to_string(&mut app, 90, 24);
     assert_eq!(
@@ -1334,7 +1339,11 @@ async fn a_failed_encode_shows_an_error_and_stops_asking() -> TestResult {
         frame.contains("Could not render this image"),
         "got:\n{frame}"
     );
-    assert!(!app.is_loading(), "a failed encode must not spin forever");
+    assert_eq!(
+        app.activity(),
+        None,
+        "a failed encode must not spin forever"
+    );
     assert!(
         linear_tui::tui::update::after_render(&mut app).is_empty(),
         "a failed size is not retried every frame"
@@ -1409,4 +1418,148 @@ async fn the_gallery_says_so_when_its_image_leaves_the_issue() -> TestResult {
     );
 
     Ok(())
+}
+
+fn press_key(app: &mut App, c: char) {
+    handle_key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+}
+
+fn several_accounts() -> App {
+    let mut app = App::new();
+    app.now = Timestamp::from("2026-07-16T21:00:00Z");
+    app.session.upsert_account(Account {
+        workspace_key: "silph-co".into(),
+        org_name: "Silph Co".into(),
+        credential: Credential::EnvVar("SILPH_API_KEY".into()),
+    });
+    app.session.upsert_account(Account {
+        workspace_key: "pallet-lab".into(),
+        org_name: "Pallet Lab".into(),
+        credential: Credential::OAuth(linear_tui::api::OAuthToken::new("token".into(), None, None)),
+    });
+    app.session.add_command_line_account(Account {
+        workspace_key: "team-rocket".into(),
+        org_name: "Team Rocket".into(),
+        credential: Credential::PersonalKey("k".into()),
+    });
+    assert!(app.session.activate("silph-co"));
+
+    app
+}
+
+fn reject(app: &mut App) {
+    apply(
+        app,
+        Message::Failed {
+            target: FailureTarget::Session,
+            error: RequestError::Unauthorised(
+                linear_tui::tui::problems::Report::new("Linear rejected the key in $SILPH_API_KEY")
+                    .with_detail("HTTP 401\n\n{\n  \"errors\": [\n    {\n      \"message\": \"Authentication required, not authenticated\"\n    }\n  ]\n}"),
+            ),
+        },
+    );
+}
+
+#[test]
+fn workspaces_overlay_lists_saved_and_command_line_accounts() {
+    let mut app = several_accounts();
+    press_key(&mut app, 'w');
+
+    insta::assert_snapshot!(render_to_string(&mut app, 100, 22));
+}
+
+#[test]
+fn workspaces_overlay_marks_a_rejected_workspace() {
+    let mut app = several_accounts();
+    reject(&mut app);
+    press_key(&mut app, 'w');
+
+    insta::assert_snapshot!(render_to_string(&mut app, 100, 22));
+}
+
+#[test]
+fn workspaces_overlay_confirms_a_removal_inline() {
+    let mut app = several_accounts();
+    press_key(&mut app, 'w');
+    press_key(&mut app, 'j');
+    press_key(&mut app, 'd');
+
+    insta::assert_snapshot!(render_to_string(&mut app, 100, 22));
+}
+
+#[test]
+fn a_rejected_workspace_shows_why_in_the_footer() {
+    let mut app = several_accounts();
+    reject(&mut app);
+
+    insta::assert_snapshot!(render_to_string(&mut app, 100, 8));
+}
+
+#[test]
+fn problems_overlay_shows_the_full_detail() {
+    let mut app = several_accounts();
+    reject(&mut app);
+    apply(
+        &mut app,
+        Message::Failed {
+            target: FailureTarget::Teams,
+            error: RequestError::Other("Couldn't reach Linear".into()),
+        },
+    );
+    press_key(&mut app, '!');
+    press_key(&mut app, 'j');
+
+    insta::assert_snapshot!(render_to_string(&mut app, 100, 26));
+}
+
+#[test]
+fn problems_overlay_when_nothing_went_wrong() {
+    let mut app = several_accounts();
+    press_key(&mut app, '!');
+
+    insta::assert_snapshot!(render_to_string(&mut app, 80, 14));
+}
+
+#[test]
+fn workspaces_overlay_shows_each_accounts_checked_status() {
+    use linear_tui::tui::accounts::CheckOutcome;
+
+    let mut app = several_accounts();
+    app.session.upsert_account(Account {
+        workspace_key: "missingno".into(),
+        org_name: "MissingNo".into(),
+        credential: Credential::PersonalKey("stale".into()),
+    });
+    press_key(&mut app, 'w');
+
+    let outcomes = [
+        (
+            "team-rocket",
+            Credential::PersonalKey("k".into()),
+            CheckOutcome::Reachable,
+        ),
+        (
+            "missingno",
+            Credential::PersonalKey("stale".into()),
+            CheckOutcome::Rejected,
+        ),
+        (
+            "pallet-lab",
+            Credential::OAuth(linear_tui::api::OAuthToken::new("token".into(), None, None)),
+            CheckOutcome::Unreachable,
+        ),
+    ];
+
+    for (key, credential, outcome) in outcomes {
+        apply(
+            &mut app,
+            Message::AccountChecked {
+                workspace_key: key.into(),
+                credential,
+                outcome,
+            },
+        );
+    }
+
+    insta::assert_snapshot!(render_to_string(&mut app, 100, 22));
 }

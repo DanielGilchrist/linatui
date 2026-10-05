@@ -1,7 +1,7 @@
 use super::keymap::Hint;
 use super::keys::{
     Action, ConfirmInput, EditorInput, ImageInput, InputInput, LabelsInput, MenuInput, PickerInput,
-    ReactionInput, WorkspacesInput,
+    ProblemsInput, ReactionInput, RemoveInput, WorkspacesInput,
 };
 
 pub const MY_WORK_HINTS: &[Hint<Action>] = &[
@@ -130,9 +130,31 @@ pub const SEARCHABLE_PICKER_HINTS: &[Hint<PickerInput>] = &[
 ];
 
 pub const WORKSPACES_HINTS: &[Hint<WorkspacesInput>] = &[
-    Hint::Bound(WorkspacesInput::Next),
     Hint::Bound(WorkspacesInput::Accept),
+    Hint::Bound(WorkspacesInput::Remove),
     Hint::Bound(WorkspacesInput::Cancel),
+];
+
+pub const REMOVE_HINTS: &[Hint<RemoveInput>] = &[
+    Hint::Bound(RemoveInput::Confirm),
+    Hint::Bound(RemoveInput::Keep),
+];
+
+pub const PROBLEMS_FIX_HINTS: &[Hint<ProblemsInput>] = &[
+    Hint::Bound(ProblemsInput::Act),
+    Hint::Bound(ProblemsInput::Next),
+    Hint::Bound(ProblemsInput::Copy),
+    Hint::Bound(ProblemsInput::Dismiss),
+    Hint::Bound(ProblemsInput::Clear),
+    Hint::Bound(ProblemsInput::Close),
+];
+
+pub const PROBLEMS_HINTS: &[Hint<ProblemsInput>] = &[
+    Hint::Bound(ProblemsInput::Next),
+    Hint::Bound(ProblemsInput::Copy),
+    Hint::Bound(ProblemsInput::Dismiss),
+    Hint::Bound(ProblemsInput::Clear),
+    Hint::Bound(ProblemsInput::Close),
 ];
 
 pub const IMAGE_HINTS: &[Hint<ImageInput>] = &[

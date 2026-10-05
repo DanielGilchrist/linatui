@@ -14,12 +14,12 @@ use crate::tui::cache::CacheStatus;
 use crate::tui::feed::Feed;
 use crate::tui::spinner::Spinner;
 
+pub(super) const LOADING_TEXT: &str = "Loading…";
+pub(super) const LOAD_FAILED_TEXT: &str = "Failed to load  ·  r to retry";
+
 #[derive(Clone, Copy)]
 #[must_use = "write this back to app.ui.viewport"]
 pub struct Viewport(pub usize);
-
-pub(super) const LOADING_TEXT: &str = "Loading…";
-pub(super) const LOAD_FAILED_TEXT: &str = "Failed to load  ·  r to retry";
 
 pub(super) fn feed_count(feed: Option<&Feed<IssueSummary>>) -> Option<usize> {
     feed.filter(|feed| !feed.items().is_empty())

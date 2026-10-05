@@ -1,0 +1,26 @@
+---
+source: tests/render.rs
+expression: "render_to_string(&mut app, 100, 22)"
+---
+┌Assigned to me · In Progress · Inbox┐┌Preview─────────────────────────────────────────────────────┐
+│⠋  Loading…                         ││No issue selected                                           │
+│                                    ││                                                            │
+│                                    ││                                                            │
+│                                    ││                                                            │
+│                 ┌ Workspaces ──────────────────────────────────────────────────┐                 │
+│                 │                                                              │                 │
+│                 │  Accounts                                                    │                 │
+│                 │      Team Rocket   --api-key, this session only   ⠋ checking │                 │
+│                 │    ● Silph Co      $SILPH_API_KEY                  connected │                 │
+│                 │      Pallet Lab    browser sign-in                ⠋ checking │                 │
+└─────────────────│                                                              │                 │
+┌Recently viewed──│  Add a workspace                                             │                 │
+│Issues you open l│    + Sign in with the browser                                │                 │
+└─────────────────│    + Paste an API key                                        │                 │
+┌Saved Views──────│    + Read a key from an environment variable                 │                 │
+│⠋  Loading…      │                                                              │                 │
+└─────────────────└──────────────────────────────────────────────────────────────┘                 │
+┌Teams───────────────────────────────┐│                                                            │
+│⠋  Loading…                         ││                                                            │
+└────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
+ enter switch   d remove   esc close                                         Silph Co · connecting…

@@ -24,6 +24,8 @@ use ratatui_image::sliced::{SignedPosition, SlicedImage};
 use std::collections::HashSet;
 use std::num::NonZeroU16;
 
+pub const PLACEHOLDER_ROWS: u16 = 6;
+
 pub enum Preview<'a> {
     Issue(Option<&'a IssueSummary>),
     Notification(Option<&'a NotificationItem>),
@@ -277,8 +279,6 @@ pub fn render_work_preview(frame: &mut Frame, area: Rect, preview: Preview, emph
 
     text_panel(frame, area, &title, text, emphasis);
 }
-
-pub const PLACEHOLDER_ROWS: u16 = 6;
 
 #[derive(Clone)]
 pub struct Placed {

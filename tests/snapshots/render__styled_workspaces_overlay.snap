@@ -25,70 +25,78 @@ expression: "render_styled_to_string(&mut app, 84, 20)"
     [31] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [32] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-│                   ┌Workspaces────────────────────────────────┐                   │
+│                              ││                                                  │
     [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [20] fg=Some(Yellow) bg=Some(Reset) mod=NONE "┌Workspaces────────────────────────────────┐"
+    [31] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [32] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-│                   │● Test  API key                           │                   │
+│         ┌ Workspaces ──────────────────────────────────────────────────┐         │
     [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [20] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [21] fg=Some(Yellow) bg=Some(Reset) mod=REVERSED "● "
-    [23] fg=Some(Reset) bg=Some(Reset) mod=REVERSED "Test  "
-    [29] fg=Some(Reset) bg=Some(Reset) mod=DIM | REVERSED "API key"
-    [36] fg=Some(Reset) bg=Some(Reset) mod=REVERSED "                           "
-    [63] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [10] fg=Some(Yellow) bg=Some(Reset) mod=NONE "┌"
+    [11] fg=Some(Yellow) bg=Some(Reset) mod=BOLD " Workspaces "
+    [23] fg=Some(Yellow) bg=Some(Reset) mod=NONE "──────────────────────────────────────────────────┐"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-│                   │+ Sign in with browser                    │                   │
+│         │                                                              │         │
     [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [20] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [21] fg=Some(Blue) bg=Some(Reset) mod=NONE "+ Sign in with browser"
-    [63] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [10] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [73] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-│                   │+ Add with an API key                     │                   │
+│         │  Accounts                                                    │         │
     [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [20] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [21] fg=Some(Blue) bg=Some(Reset) mod=NONE "+ Add with an API key"
-    [63] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [10] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [13] fg=Some(Green) bg=Some(Reset) mod=BOLD "Accounts"
+    [73] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-│                   │+ Add from an environment variable        │                   │
+│         │    ● Test   API key                                connected │         │
     [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [20] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [21] fg=Some(Blue) bg=Some(Reset) mod=NONE "+ Add from an environment variable"
-    [63] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [10] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [11] fg=Some(Reset) bg=Some(Reset) mod=BOLD | REVERSED "    "
+    [15] fg=Some(Yellow) bg=Some(Reset) mod=BOLD | REVERSED "● "
+    [17] fg=Some(Reset) bg=Some(Reset) mod=BOLD | REVERSED "Test   API key                                "
+    [63] fg=Some(Green) bg=Some(Reset) mod=BOLD | REVERSED "connected"
+    [72] fg=Some(Reset) bg=Some(Reset) mod=BOLD | REVERSED " "
+    [73] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-└───────────────────│                                          │                   │
-    [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "└───────────────────│"
-    [63] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+└─────────│                                                              │         │
+    [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "└─────────│"
+    [73] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-┌Recently viewed────│                                          │                   │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "┌Recently viewed────"
-    [20] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [63] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+┌Recently │  Add a workspace                                             │         │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "┌Recently "
+    [10] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [13] fg=Some(Green) bg=Some(Reset) mod=BOLD "Add a workspace"
+    [73] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-│Issues you open lan│                                          │                   │
+│Issues yo│    + Sign in with the browser                                │         │
     [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-    [1] fg=Some(Reset) bg=Some(Reset) mod=NONE "Issues you open lan"
-    [20] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [63] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [1] fg=Some(Reset) bg=Some(Reset) mod=NONE "Issues yo"
+    [10] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [15] fg=Some(Yellow) bg=Some(Reset) mod=NONE "+ "
+    [17] fg=Some(Reset) bg=Some(Reset) mod=NONE "Sign in with the browser                                "
+    [73] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-└───────────────────│                                          │                   │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "└───────────────────"
-    [20] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [63] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+└─────────│    + Paste an API key                                        │         │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "└─────────"
+    [10] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [15] fg=Some(Yellow) bg=Some(Reset) mod=NONE "+ "
+    [17] fg=Some(Reset) bg=Some(Reset) mod=NONE "Paste an API key                                        "
+    [73] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-┌Saved Views────────│                                          │                   │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "┌Saved Views────────"
-    [20] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [63] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+┌Saved Vie│    + Read a key from an environment variable                 │         │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "┌Saved Vie"
+    [10] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [15] fg=Some(Yellow) bg=Some(Reset) mod=NONE "+ "
+    [17] fg=Some(Reset) bg=Some(Reset) mod=NONE "Read a key from an environment variable                 "
+    [73] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-│⠋  Loading…        │                                          │                   │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "│⠋  Loading…"
-    [20] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [63] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+│⠋  Loadin│                                                              │         │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "│⠋  Loadin"
+    [10] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [73] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-└───────────────────└──────────────────────────────────────────┘                   │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "└───────────────────"
-    [20] fg=Some(Yellow) bg=Some(Reset) mod=NONE "└──────────────────────────────────────────┘"
+└─────────└──────────────────────────────────────────────────────────────┘         │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "└─────────"
+    [10] fg=Some(Yellow) bg=Some(Reset) mod=NONE "└──────────────────────────────────────────────────────────────┘"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
 ┌Teams─────────────────────────┐│                                                  │
     [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "┌Teams─────────────────────────┐│"
@@ -99,6 +107,6 @@ expression: "render_styled_to_string(&mut app, 84, 20)"
     [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
 └──────────────────────────────┘└──────────────────────────────────────────────────┘
     [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "└──────────────────────────────┘└──────────────────────────────────────────────────┘"
- j move   enter select   esc cancel                                     connecting…
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM " j move   enter select   esc cancel"
-    [72] fg=Some(Cyan) bg=Some(Reset) mod=NONE "connecting… "
+ enter switch   d remove   esc close                             Test · connecting…
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM " enter switch   d remove   esc close"
+    [65] fg=Some(Cyan) bg=Some(Reset) mod=NONE "Test · connecting… "

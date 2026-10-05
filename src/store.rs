@@ -85,6 +85,11 @@ pub fn save_accounts(dir: &StateDir, accounts: &[Account], active: Option<&str>)
     }
 }
 
+pub fn forget_workspace(dir: &StateDir, namespace: &str) {
+    let _ = std::fs::remove_file(dir.feeds(namespace));
+    let _ = std::fs::remove_file(dir.recent(namespace));
+}
+
 #[cfg(unix)]
 fn restrict_permissions(path: &Path) {
     use std::os::unix::fs::PermissionsExt;

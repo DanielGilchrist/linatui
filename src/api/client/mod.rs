@@ -1,14 +1,15 @@
 mod map;
 
 use cynic::{GraphQlError, GraphQlResponse, MutationBuilder, QueryBuilder};
-use reqwest::Client as HttpClient;
+use reqwest::{Client as HttpClient, StatusCode};
 use serde::Deserialize;
 
 use crate::api::error::{ApiError, ApiResult};
 use crate::api::model::{
     CommentId, Credential, Cursor, ImageFetchError, ImageOrigin, ImageUrl, IssueDetail,
     IssueFilter, IssueId, IssueRef, IssueSummary, IssueUpdate, Label, NotificationItem, Page,
-    ReactionId, ReactionTarget, SavedView, Session, StateOption, Team, TeamId, User, ViewId,
+    ReactionId, ReactionTarget, SavedView, Session, StateOption, Team, TeamId, UnsetVariable, User,
+    ViewId,
 };
 use crate::api::queries::actions::{
     AssigneeInput, AssigneeMutation, AssigneeVariables, CommentCreateInput, CommentCreateMutation,
@@ -64,16 +65,30 @@ impl Client {
         T: for<'de> serde::Deserialize<'de>,
         V: serde::Serialize,
     {
+        let authorisation = self
+            .credential
+            .header_value()
+            .map_err(|UnsetVariable(name)| ApiError::UnsetVariable(name))?;
+
         let response = self
             .http_client
             .post(API_ENDPOINT)
             .header("Content-Type", "application/json")
-            .header("Authorization", self.credential.header_value())
+            .header("Authorization", authorisation)
             .json(&operation)
             .send()
             .await?;
 
         let status = response.status();
+
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            let body = response.text().await.unwrap_or_default();
+            return Err(ApiError::Rejected {
+                credential: self.credential.noun(),
+                status: status.as_u16(),
+                body,
+            });
+        }
 
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
@@ -270,7 +285,14 @@ impl LinearApi for Client {
             .timeout(IMAGE_TIMEOUT);
         let request = match url.origin() {
             ImageOrigin::LinearUpload => {
-                request.header("Authorization", self.credential.header_value())
+                let authorisation =
+                    self.credential
+                        .header_value()
+                        .map_err(|UnsetVariable(name)| {
+                            ImageFetchError::Transport(format!("${name} is not set"))
+                        })?;
+
+                request.header("Authorization", authorisation)
             }
             ImageOrigin::External => request,
         };

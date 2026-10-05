@@ -1,0 +1,12 @@
+---
+source: tests/render.rs
+expression: "render_to_string(&mut app, 100, 8)"
+---
+┌Assigned to me · In Progress · Inbox┐┌Preview─────────────────────────────────────────────────────┐
+│⠋  Loading…                         ││No issue selected                                           │
+│                                    ││                                                            │
+│                                    ││                                                            │
+└────────────────────────────────────┘│                                                            │
+┌Recently viewed─────────────────────┐│                                                            │
+┌Teams───────────────────────────────┐└────────────────────────────────────────────────────────────┘
+ ✗ Silph Co: Linear rejected the key in $SILPH_API_KEY  w workspaces  ! details       ✗ 1  Silph Co

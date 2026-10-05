@@ -8,7 +8,10 @@ use linear_tui::api::{
     Credential, ImageFetchError, ImageUrl, IssueUpdate, LinearApi, OAuthToken, Priority,
 };
 use linear_tui::store::Account;
-use linear_tui::tui::app::{App, AuthState, RECENT_CAP};
+use linear_tui::tui::accounts::{
+    AccountOrigin, AuthState, CheckOutcome, WorkspaceRow, CHECK_TTL_SECS,
+};
+use linear_tui::tui::app::{Activity, App, RECENT_CAP};
 use linear_tui::tui::cache::{CacheStatus, Remote};
 use linear_tui::tui::event::Redraw;
 use linear_tui::tui::feed::{Feed, FeedKey, FeedRequest};
@@ -18,6 +21,7 @@ use linear_tui::tui::message::{
     PlatformCommand, RequestError, RuntimeCommand, StoreCommand,
 };
 use linear_tui::tui::overlay::{Compose, InputPurpose, Overlay, PickerKind};
+use linear_tui::tui::problems::Remedy;
 use linear_tui::tui::render_to_string;
 use linear_tui::tui::status::Status;
 use linear_tui::tui::update::{apply as apply_all, handle_key as handle_key_all, tick};
@@ -124,8 +128,9 @@ fn adding_a_key_requests_account_validation() -> TestResult {
     handle_key(&mut app, press(KeyCode::Char('k')))?;
     let command = handle_key_all(&mut app, press(KeyCode::Enter));
     match command {
-        Commands::Runtime(RuntimeCommand::AddAccount { credential }) => {
-            assert_eq!(credential, Credential::PersonalKey("k".into()))
+        Commands::Runtime(RuntimeCommand::AddAccount { credential, origin }) => {
+            assert_eq!(credential, Credential::PersonalKey("k".into()));
+            assert_eq!(origin, AccountOrigin::Saved);
         }
         other => return Err(format!("expected AddAccount, got {other:?}").into()),
     }
@@ -146,12 +151,13 @@ fn account_added_is_stored_and_switched_to() -> TestResult {
         &mut app,
         Message::AccountAdded {
             account: Box::new(account),
+            origin: AccountOrigin::Saved,
         },
     );
 
     assert!(app
         .session
-        .accounts()
+        .saved_accounts()
         .iter()
         .any(|account| account.workspace_key == "acme"));
     match command {
@@ -160,6 +166,524 @@ fn account_added_is_stored_and_switched_to() -> TestResult {
         }
         other => return Err(format!("expected SwitchWorkspace, got {other:?}").into()),
     }
+
+    Ok(())
+}
+
+fn account(key: &str, name: &str) -> Account {
+    Account {
+        workspace_key: key.into(),
+        org_name: name.into(),
+        credential: Credential::PersonalKey("k".into()),
+    }
+}
+
+fn two_saved_accounts() -> App {
+    let mut app = App::new();
+    app.session.upsert_account(account("acme", "Acme"));
+    app.session.upsert_account(account("globex", "Globex"));
+    assert!(app.session.activate("acme"));
+
+    app
+}
+
+fn workspace_names(app: &App) -> Vec<String> {
+    match app.overlay() {
+        Overlay::Workspaces(workspaces) => workspaces
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                WorkspaceRow::Account { name, .. } => Some(name.clone()),
+                WorkspaceRow::AddBrowser | WorkspaceRow::AddKey | WorkspaceRow::AddEnvVar => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn unauthorised(summary: &str) -> Message {
+    Message::Failed {
+        target: FailureTarget::Session,
+        error: RequestError::Unauthorised(summary.into()),
+    }
+}
+
+#[test]
+fn a_command_line_account_is_switched_to_but_never_saved() -> TestResult {
+    let mut app = two_saved_accounts();
+
+    let command = apply_all(
+        &mut app,
+        Message::AccountAdded {
+            account: Box::new(account("scratch", "Scratch")),
+            origin: AccountOrigin::CommandLine,
+        },
+    );
+
+    assert!(
+        app.session
+            .saved_accounts()
+            .iter()
+            .all(|account| account.workspace_key != "scratch"),
+        "an --api-key account must not reach the saved list"
+    );
+    assert!(matches!(
+        command,
+        Commands::Runtime(RuntimeCommand::SwitchWorkspace(ref account)) if account.workspace_key == "scratch"
+    ));
+
+    assert!(app.session.activate("scratch"));
+    assert_eq!(
+        app.session.active_origin(),
+        Some(AccountOrigin::CommandLine)
+    );
+    assert_eq!(app.session.saved_active(), None);
+
+    handle_key_all(&mut app, press(KeyCode::Char('w')));
+    assert_eq!(workspace_names(&app), vec!["Scratch", "Acme", "Globex"]);
+
+    Ok(())
+}
+
+#[test]
+fn switching_away_from_the_command_line_account_and_back_is_possible() -> TestResult {
+    let mut app = two_saved_accounts();
+    app.session
+        .add_command_line_account(account("scratch", "Scratch"));
+    assert!(app.session.activate("scratch"));
+
+    handle_key_all(&mut app, press(KeyCode::Char('w')));
+    handle_key_all(&mut app, press(KeyCode::Char('j')));
+    let command = handle_key_all(&mut app, press(KeyCode::Enter));
+
+    assert!(matches!(
+        command,
+        Commands::Runtime(RuntimeCommand::SwitchWorkspace(ref account)) if account.workspace_key == "acme"
+    ));
+    assert!(app.session.activate("acme"));
+
+    handle_key_all(&mut app, press(KeyCode::Char('w')));
+    handle_key_all(&mut app, press(KeyCode::Char('k')));
+    let command = handle_key_all(&mut app, press(KeyCode::Enter));
+
+    assert!(matches!(
+        command,
+        Commands::Runtime(RuntimeCommand::SwitchWorkspace(ref account)) if account.workspace_key == "scratch"
+    ));
+
+    Ok(())
+}
+
+#[test]
+fn a_command_line_account_covers_a_saved_one_for_the_same_workspace() {
+    let mut app = two_saved_accounts();
+    app.session
+        .add_command_line_account(account("acme", "Acme"));
+
+    let listed: Vec<(AccountOrigin, String)> = app
+        .session
+        .logins()
+        .map(|login| (login.origin(), login.account().workspace_key.clone()))
+        .collect();
+
+    assert_eq!(
+        listed,
+        vec![
+            (AccountOrigin::CommandLine, "acme".to_string()),
+            (AccountOrigin::Saved, "globex".to_string()),
+        ]
+    );
+    assert_eq!(
+        app.session.saved_accounts().len(),
+        2,
+        "the covered saved account stays on disk"
+    );
+}
+
+fn checked_keys(commands: Commands) -> TestResult<Vec<String>> {
+    Ok(effects(commands)?
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::CheckAccount(account) => Some(account.workspace_key),
+            Effect::Api(_) | Effect::Store(_) | Effect::Platform(_) | Effect::Image(_) => None,
+        })
+        .collect())
+}
+
+#[test]
+fn opening_the_picker_checks_every_inactive_account() -> TestResult {
+    let mut app = two_saved_accounts();
+    app.session
+        .add_command_line_account(account("scratch", "Scratch"));
+
+    let checked = checked_keys(handle_key_all(&mut app, press(KeyCode::Char('w'))))?;
+
+    assert_eq!(checked, vec!["scratch", "globex"]);
+    assert_eq!(app.activity(), Some(Activity::AccountChecks));
+
+    Ok(())
+}
+
+#[test]
+fn account_checks_are_cached_between_openings() -> TestResult {
+    let mut app = two_saved_accounts();
+
+    handle_key_all(&mut app, press(KeyCode::Char('w')));
+    handle_key_all(&mut app, press(KeyCode::Esc));
+    let while_in_flight = checked_keys(handle_key_all(&mut app, press(KeyCode::Char('w'))))?;
+    assert!(
+        while_in_flight.is_empty(),
+        "a check already in flight is not repeated"
+    );
+
+    apply_all(
+        &mut app,
+        Message::AccountChecked {
+            workspace_key: "globex".into(),
+            credential: Credential::PersonalKey("k".into()),
+            outcome: CheckOutcome::Rejected,
+        },
+    );
+    handle_key_all(&mut app, press(KeyCode::Esc));
+    let fresh = checked_keys(handle_key_all(&mut app, press(KeyCode::Char('w'))))?;
+    assert!(fresh.is_empty(), "a fresh result is served from the cache");
+    assert_eq!(app.activity(), None);
+
+    handle_key_all(&mut app, press(KeyCode::Esc));
+    app.now = Timestamp::from_epoch(app.now.epoch() + CHECK_TTL_SECS);
+    let expired = checked_keys(handle_key_all(&mut app, press(KeyCode::Char('w'))))?;
+    assert_eq!(expired, vec!["globex"]);
+
+    Ok(())
+}
+
+#[test]
+fn removing_a_workspace_asks_first_then_forgets_it() -> TestResult {
+    let mut app = two_saved_accounts();
+
+    handle_key_all(&mut app, press(KeyCode::Char('w')));
+    handle_key_all(&mut app, press(KeyCode::Char('j')));
+    let first = handle_key_all(&mut app, press(KeyCode::Char('d')));
+
+    assert!(first.is_empty(), "d only asks, it does not remove");
+    assert_eq!(app.session.saved_accounts().len(), 2);
+
+    let command = handle_key_all(&mut app, press(KeyCode::Char('y')));
+
+    match command {
+        Commands::Runtime(RuntimeCommand::ForgetAccount {
+            account,
+            was_active,
+        }) => {
+            assert_eq!(account.workspace_key, "globex");
+            assert!(!was_active);
+        }
+        other => return Err(format!("expected ForgetAccount, got {other:?}").into()),
+    }
+
+    assert_eq!(workspace_names(&app), vec!["Acme"]);
+    assert_eq!(app.session.active_workspace(), Some("acme"));
+    assert_eq!(app.ui.status, Some(Status::WorkspaceRemoved));
+
+    Ok(())
+}
+
+#[test]
+fn removing_the_active_workspace_disconnects_it() -> TestResult {
+    let mut app = two_saved_accounts();
+
+    handle_key_all(&mut app, press(KeyCode::Char('w')));
+    handle_key_all(&mut app, press(KeyCode::Char('d')));
+    let command = handle_key_all(&mut app, press(KeyCode::Char('y')));
+
+    assert!(matches!(
+        command,
+        Commands::Runtime(RuntimeCommand::ForgetAccount {
+            was_active: true,
+            ..
+        })
+    ));
+    assert_eq!(app.session.active_workspace(), None);
+
+    Ok(())
+}
+
+#[test]
+fn keeping_a_workspace_backs_out_of_the_removal() -> TestResult {
+    let mut app = two_saved_accounts();
+
+    handle_key_all(&mut app, press(KeyCode::Char('w')));
+    handle_key_all(&mut app, press(KeyCode::Char('d')));
+    handle_key_all(&mut app, press(KeyCode::Char('n')));
+
+    assert_eq!(app.session.saved_accounts().len(), 2);
+    assert!(matches!(
+        app.overlay(),
+        Overlay::Workspaces(workspaces) if workspaces.removing().is_none()
+    ));
+
+    Ok(())
+}
+
+#[test]
+fn the_command_line_account_cannot_be_removed() -> TestResult {
+    let mut app = two_saved_accounts();
+    app.session
+        .add_command_line_account(account("scratch", "Scratch"));
+
+    handle_key_all(&mut app, press(KeyCode::Char('w')));
+    handle_key_all(&mut app, press(KeyCode::Char('k')));
+    handle_key_all(&mut app, press(KeyCode::Char('d')));
+
+    assert_eq!(app.ui.status, Some(Status::NotSaved));
+    assert!(matches!(
+        app.overlay(),
+        Overlay::Workspaces(workspaces) if workspaces.removing().is_none()
+    ));
+    assert_eq!(
+        app.session
+            .account("scratch")
+            .map(|account| account.org_name.as_str()),
+        Some("Scratch")
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_rejected_key_is_logged_as_a_fixable_problem() -> TestResult {
+    let mut app = two_saved_accounts();
+
+    apply(&mut app, unauthorised("Linear rejected the API key"))?;
+
+    assert_eq!(app.session.auth(), AuthState::Unauthenticated);
+    let problem = app.ui.problems.latest().ok_or("a logged problem")?;
+    assert_eq!(problem.headline(), "Acme: Linear rejected the API key");
+    assert_eq!(problem.remedy(), Remedy::Workspaces);
+    assert_eq!(app.ui.problems.unread(), 1);
+
+    Ok(())
+}
+
+#[test]
+fn a_burst_of_identical_rejections_collapses_into_one_problem() -> TestResult {
+    let mut app = two_saved_accounts();
+
+    for _ in 0..4 {
+        apply(&mut app, unauthorised("Linear rejected the API key"))?;
+    }
+
+    assert_eq!(app.ui.problems.len(), 1);
+    assert_eq!(
+        app.ui.problems.latest().map(|p| p.occurrences().count()),
+        Some(4)
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_rejection_that_triggers_a_token_refresh_is_not_logged() -> TestResult {
+    let mut app = App::new();
+    app.session.upsert_account(Account {
+        workspace_key: "ws".into(),
+        org_name: "Test".into(),
+        credential: Credential::OAuth(OAuthToken::new(
+            "access".into(),
+            Some("refresh".into()),
+            None,
+        )),
+    });
+    assert!(app.session.activate("ws"));
+
+    let command = apply_all(
+        &mut app,
+        unauthorised("Linear rejected the browser sign-in"),
+    );
+
+    assert!(matches!(
+        command,
+        Commands::Runtime(RuntimeCommand::RefreshToken { .. })
+    ));
+    assert!(
+        app.ui.problems.is_empty(),
+        "a self-healing refresh is not a problem"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn opening_problems_marks_them_read_and_enter_offers_workspaces() -> TestResult {
+    let mut app = two_saved_accounts();
+    apply(&mut app, unauthorised("Linear rejected the API key"))?;
+
+    handle_key_all(&mut app, press(KeyCode::Char('!')));
+
+    assert!(matches!(app.overlay(), Overlay::Problems(_)));
+    assert_eq!(app.ui.problems.unread(), 0);
+
+    handle_key_all(&mut app, press(KeyCode::Enter));
+
+    assert!(matches!(app.overlay(), Overlay::Workspaces(_)));
+    assert!(
+        app.ui.problems.is_empty(),
+        "acting on a problem resolves it"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn dismissing_a_problem_removes_only_that_one() -> TestResult {
+    let mut app = two_saved_accounts();
+    apply(&mut app, unauthorised("Linear rejected the API key"))?;
+    apply(
+        &mut app,
+        Message::Failed {
+            target: FailureTarget::Teams,
+            error: RequestError::Other("Couldn't reach Linear".into()),
+        },
+    )?;
+
+    handle_key_all(&mut app, press(KeyCode::Char('!')));
+    handle_key_all(&mut app, press(KeyCode::Char('j')));
+    handle_key_all(&mut app, press(KeyCode::Char('d')));
+
+    let remaining: Vec<String> = app
+        .ui
+        .problems
+        .entries()
+        .iter()
+        .map(|problem| problem.report().summary.clone())
+        .collect();
+    assert_eq!(remaining, vec!["Couldn't reach Linear"]);
+    assert!(matches!(
+        app.overlay(),
+        Overlay::Problems(view) if view.state.selected() == Some(0)
+    ));
+
+    Ok(())
+}
+
+#[test]
+fn enter_on_a_problem_without_a_fix_keeps_it() -> TestResult {
+    let mut app = two_saved_accounts();
+    apply(
+        &mut app,
+        Message::Failed {
+            target: FailureTarget::Teams,
+            error: RequestError::Other("Couldn't reach Linear".into()),
+        },
+    )?;
+
+    handle_key_all(&mut app, press(KeyCode::Char('!')));
+    handle_key_all(&mut app, press(KeyCode::Enter));
+
+    assert_eq!(app.ui.problems.len(), 1);
+    assert!(matches!(app.overlay(), Overlay::Problems(_)));
+
+    Ok(())
+}
+
+#[test]
+fn copying_a_problem_puts_its_detail_on_the_clipboard() -> TestResult {
+    let mut app = two_saved_accounts();
+    apply(
+        &mut app,
+        Message::Failed {
+            target: FailureTarget::Teams,
+            error: RequestError::Other(
+                linear_tui::tui::problems::Report::new("Couldn't reach Linear")
+                    .with_detail("connection refused"),
+            ),
+        },
+    )?;
+
+    handle_key_all(&mut app, press(KeyCode::Char('!')));
+    let effect = handle_key(&mut app, press(KeyCode::Char('y')))?;
+
+    match effect {
+        Some(Effect::Platform(PlatformCommand::CopyToClipboard(text))) => {
+            assert_eq!(text, "Acme: Couldn't reach Linear\n\nconnection refused");
+        }
+        other => return Err(format!("expected a clipboard copy, got {other:?}").into()),
+    }
+
+    Ok(())
+}
+
+#[test]
+fn clearing_problems_empties_the_log() -> TestResult {
+    let mut app = two_saved_accounts();
+    apply(&mut app, unauthorised("Linear rejected the API key"))?;
+
+    handle_key_all(&mut app, press(KeyCode::Char('!')));
+    handle_key_all(&mut app, press(KeyCode::Char('c')));
+
+    assert!(app.ui.problems.is_empty());
+    assert!(matches!(app.overlay(), Overlay::Problems(_)));
+
+    Ok(())
+}
+
+#[test]
+fn a_failed_add_opens_the_picker_when_nothing_is_connected() -> TestResult {
+    let mut app = App::new();
+
+    apply(
+        &mut app,
+        Message::Failed {
+            target: FailureTarget::AddAccount(AccountOrigin::Saved),
+            error: RequestError::Unauthorised("Linear rejected the API key".into()),
+        },
+    )?;
+
+    let problem = app.ui.problems.latest().ok_or("a logged problem")?;
+    assert_eq!(
+        problem.headline(),
+        "Couldn't add workspace: Linear rejected the API key"
+    );
+    assert!(matches!(app.overlay(), Overlay::Workspaces(_)));
+    assert_eq!(app.session.auth(), AuthState::Unauthenticated);
+
+    Ok(())
+}
+
+#[test]
+fn a_rejected_command_line_key_says_so() -> TestResult {
+    let mut app = App::new();
+
+    apply(
+        &mut app,
+        Message::Failed {
+            target: FailureTarget::AddAccount(AccountOrigin::CommandLine),
+            error: RequestError::Unauthorised("Linear rejected the API key".into()),
+        },
+    )?;
+
+    assert_eq!(
+        app.ui.problems.latest().map(|problem| problem.headline()),
+        Some("Couldn't connect with --api-key: Linear rejected the API key".to_string())
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_failed_add_does_not_expire_the_connected_workspace() -> TestResult {
+    let mut app = two_saved_accounts();
+
+    apply(
+        &mut app,
+        Message::Failed {
+            target: FailureTarget::AddAccount(AccountOrigin::Saved),
+            error: RequestError::Unauthorised("Linear rejected the API key".into()),
+        },
+    )?;
+
+    assert_eq!(app.session.auth(), AuthState::Authenticated);
+    assert!(matches!(app.overlay(), Overlay::None));
 
     Ok(())
 }
@@ -2462,22 +2986,19 @@ fn mention_autocomplete_inserts_the_profile_url() -> TestResult {
         &mut app,
         Message::MembersLoaded {
             team_id: TeamId::from_raw("t_pizza"),
-            members: vec![member("danniieelg"), member("sam")],
+            members: vec![member("ash"), member("misty")],
         },
     )?;
 
     handle_key(&mut app, press(KeyCode::Char('@')))?;
-    handle_key(&mut app, press(KeyCode::Char('d')))?;
+    handle_key(&mut app, press(KeyCode::Char('a')))?;
     assert!(app.editor().is_some_and(|e| e.mention().is_some()));
 
     handle_key(&mut app, press(KeyCode::Enter))?;
 
     let editor = app.editor().ok_or("editor open")?;
     assert!(editor.mention().is_none());
-    assert_eq!(
-        editor.text(),
-        "https://linear.app/dans-donuts/profiles/danniieelg"
-    );
+    assert_eq!(editor.text(), "https://linear.app/dans-donuts/profiles/ash");
 
     Ok(())
 }
@@ -5171,9 +5692,7 @@ fn a_token_refreshed_after_a_workspace_switch_updates_the_old_account_without_re
 
     let refreshed = app
         .session
-        .accounts()
-        .iter()
-        .find(|account| account.workspace_key == "ws")
+        .account("ws")
         .ok_or("the old account is still known")?;
 
     assert!(
@@ -5259,7 +5778,7 @@ fn a_refreshed_token_updates_the_account_and_reconnects() -> TestResult {
     ));
     match &app
         .session
-        .accounts()
+        .saved_accounts()
         .first()
         .ok_or("an account is stored")?
         .credential

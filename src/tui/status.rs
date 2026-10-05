@@ -21,6 +21,10 @@ pub enum Status {
     NeedOpenIssue,
     ConnectingWorkspace,
     AwaitingBrowser,
+    WorkspaceRemoved,
+    NotSaved,
+    ProblemsCleared,
+    CopiedDetails,
     Error(String),
 }
 
@@ -52,6 +56,10 @@ impl fmt::Display for Status {
             Status::NeedOpenIssue => "Open the issue first (enter)",
             Status::ConnectingWorkspace => "Connecting…",
             Status::AwaitingBrowser => "Waiting for browser sign-in…",
+            Status::WorkspaceRemoved => "Workspace removed",
+            Status::NotSaved => "Passed with --api-key, so there is nothing saved to remove",
+            Status::ProblemsCleared => "Problems cleared",
+            Status::CopiedDetails => "Copied problem details to clipboard",
             Status::Error(message) => return f.write_str(message),
         };
         f.write_str(text)

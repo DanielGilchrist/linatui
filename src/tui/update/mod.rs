@@ -5,7 +5,8 @@ use super::app::App;
 use super::event::Redraw;
 use super::focus::Reveal;
 use super::message::{ApiCommand, Commands, Effect, Effects, ImageCommand};
-use super::overlay::{Overlay, Workspaces};
+use super::overlay::Overlay;
+use super::{accounts, problems};
 use crate::api::Timestamp;
 
 mod feed;
@@ -13,6 +14,9 @@ mod input;
 mod issue;
 mod message;
 mod nav;
+mod outcome;
+
+pub(crate) use outcome::{Outcome, StatusEdit};
 
 pub use feed::{initial_commands, restore_feeds};
 pub use message::apply;
@@ -20,15 +24,8 @@ pub use message::apply;
 use input::{
     apply_action, apply_confirm, apply_editor, apply_find, apply_image, apply_input, apply_labels,
     apply_menu, apply_outcome, apply_picker, apply_prefix, apply_reactions, apply_search,
-    apply_workspaces, resolve_browse,
+    resolve_browse,
 };
-
-pub fn open_workspaces(app: &mut App) {
-    app.set_overlay(Overlay::Workspaces(Workspaces::new(
-        app.session.accounts(),
-        app.session.active_workspace(),
-    )));
-}
 
 pub fn reconnect(app: &mut App) -> Effects {
     let loading_images = app.workspace.loading_images();
@@ -74,7 +71,8 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Commands {
         Overlay::Find(find) => apply_find(app, find, key),
         Overlay::Reactions(reactions) => apply_reactions(app, reactions, key),
         Overlay::Labels(labels) => apply_labels(labels, key),
-        Overlay::Workspaces(workspaces) => apply_workspaces(app, workspaces, key),
+        Overlay::Workspaces(workspaces) => accounts::apply_picker(app, workspaces, key),
+        Overlay::Problems(view) => problems::apply(app, view, key),
         Overlay::Image(view) => apply_image(app, view, key),
         Overlay::None => {
             return resolve_browse(app, key)
@@ -105,7 +103,7 @@ pub fn tick(app: &mut App, now: Timestamp) -> Redraw {
 
     let auth_changed = app.expire_stuck_refresh();
 
-    let spinner_advanced = app.is_loading();
+    let spinner_advanced = app.activity().is_some();
     if spinner_advanced {
         app.ui.spinner.tick();
     }

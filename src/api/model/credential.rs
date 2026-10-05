@@ -65,6 +65,9 @@ impl<'de> Deserialize<'de> for OAuthToken {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsetVariable(pub String);
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Credential {
     PersonalKey(String),
@@ -73,11 +76,22 @@ pub enum Credential {
 }
 
 impl Credential {
-    pub fn header_value(&self) -> String {
+    pub fn header_value(&self) -> Result<String, UnsetVariable> {
         match self {
-            Credential::PersonalKey(key) => key.clone(),
-            Credential::OAuth(token) => format!("Bearer {}", token.access_token),
-            Credential::EnvVar(name) => std::env::var(name).unwrap_or_default(),
+            Credential::PersonalKey(key) => Ok(key.clone()),
+            Credential::OAuth(token) => Ok(format!("Bearer {}", token.access_token)),
+            Credential::EnvVar(name) => std::env::var(name)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| UnsetVariable(name.clone())),
+        }
+    }
+
+    pub fn noun(&self) -> String {
+        match self {
+            Credential::PersonalKey(_) => "API key".into(),
+            Credential::OAuth(_) => "browser sign-in".into(),
+            Credential::EnvVar(name) => format!("key in ${name}"),
         }
     }
 

@@ -1,0 +1,30 @@
+---
+source: tests/render.rs
+expression: "render_to_string(&mut app, 100, 26)"
+---
+┌Assigned to me · In Progress · Inbox┐┌Preview─────────────────────────────────────────────────────┐
+│⠋  Loading…                         ││No issue selected                                           │
+│                                    ││                                                            │
+│                                    ││                                                            │
+│              ┌ Problems ──────────────────────────────────────────────────────────┐              │
+│              │ ✗ Silph Co: Couldn't reach Linear                         just now │              │
+│              │ ✗ Silph Co: Linear rejected the key in $SILPH_API_KEY     just now │              │
+│              │────────────────────────────────────────────────────────────────────│              │
+│              │ Silph Co: Linear rejected the key in $SILPH_API_KEY                │              │
+│              │ Press enter to switch workspace or sign in again                   │              │
+│              │                                                                    │              │
+│              │ HTTP 401                                                           │              │
+│              │                                                                    │              │
+│              │ {                                                                  │              │
+│              │   "errors": [                                                      │              │
+└──────────────│     {                                                              │              │
+┌Recently viewe│       "message": "Authentication required, not authenticated"      │              │
+│Issues you ope│     }                                                              │              │
+└──────────────│   ]                                                                │              │
+┌Saved Views───│ }                                                                  │              │
+│⠋  Loading…   │                                                                    │              │
+└──────────────└──────────────────────────────────────────────────────────── 2 of 2 ┘              │
+┌Teams───────────────────────────────┐│                                                            │
+│Failed to load  ·  r to retry       ││                                                            │
+└────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
+ ✗ Silph Co: Linear rejected the key in $SILPH_API_KEY  w workspaces  ! details            Silph Co

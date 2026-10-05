@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod action;
 pub mod app;
 pub mod cache;
@@ -11,6 +12,7 @@ pub mod markdown;
 pub mod message;
 pub mod overlay;
 pub mod platform;
+pub mod problems;
 pub mod render;
 pub mod run;
 pub mod saved_views;

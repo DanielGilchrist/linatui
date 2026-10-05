@@ -1,3 +1,5 @@
+mod session;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,18 +11,32 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::Semaphore;
 
-use super::app::App;
-use super::event::{Event, Generation, Lane, Redraw};
-use super::feed::FeedKey;
-use super::message::{
+use crate::api::{Credential, ImageUrl, LinearApi, Timestamp};
+use crate::store::StateDir;
+use crate::tui::accounts::{self, AccountOrigin};
+use crate::tui::app::App;
+use crate::tui::event::{Event, Generation, Lane, Redraw};
+use crate::tui::feed::FeedKey;
+use crate::tui::message::{
     ApiCommand, Commands, Effect, EncodeImage, FailureTarget, ImageCommand, ImageFailure, Message,
     PlatformCommand, RequestError, RuntimeCommand, StoreCommand,
 };
-use super::platform::Platform;
-use super::{render, update};
-use crate::api::{Credential, ImageUrl, LinearApi, Timestamp};
-use crate::store::{Account, StateDir};
+use crate::tui::platform::Platform;
 use crate::tui::render::image::EncodeFailure;
+use crate::tui::{render, update};
+use session::{
+    add_account, begin_login, dispatch_check, forget_account, reconnect, refresh_token,
+    startup_connection, switch_workspace,
+};
+
+const IMAGE_FETCHES: usize = 2;
+const IMAGE_ENCODES: usize = 2;
+
+pub enum Bootstrap {
+    Saved,
+    CommandLine(String),
+    FirstRun { variable: String },
+}
 
 pub type ClientFactory = Arc<dyn Fn(Credential) -> Arc<dyn LinearApi> + Send + Sync>;
 
@@ -42,10 +58,6 @@ struct Runtime {
     image_encodes: Arc<Semaphore>,
 }
 
-const IMAGE_FETCHES: usize = 2;
-
-const IMAGE_ENCODES: usize = 2;
-
 impl Runtime {
     fn lane(&self) -> Lane {
         Lane::Workspace(self.generation)
@@ -63,7 +75,7 @@ fn draw(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>, app: &mut Ap
 pub async fn run(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     app: &mut App,
-    bootstrap: Option<Credential>,
+    bootstrap: Bootstrap,
     make_client: ClientFactory,
     state: StateDir,
 ) -> Result<()> {
@@ -75,7 +87,12 @@ pub async fn run(
     let loaded = crate::store::load_accounts(&state);
     app.session.set_accounts(loaded.accounts.clone());
 
-    let conn = startup_connection(app, &loaded, &make_client);
+    let conn = match bootstrap {
+        Bootstrap::CommandLine(_) => None,
+        Bootstrap::Saved | Bootstrap::FirstRun { .. } => {
+            startup_connection(app, &loaded, &make_client)
+        }
+    };
 
     let mut rt = Runtime {
         conn,
@@ -89,7 +106,15 @@ pub async fn run(
     };
 
     match (&rt.conn, bootstrap) {
-        (Some(conn), _) => {
+        (_, Bootstrap::CommandLine(key)) => {
+            app.ui.status = Some(super::status::Status::ConnectingWorkspace);
+            add_account(
+                &rt,
+                Credential::PersonalKey(key),
+                AccountOrigin::CommandLine,
+            );
+        }
+        (Some(conn), Bootstrap::Saved | Bootstrap::FirstRun { .. }) => {
             if let Some(cache) = crate::store::load_feeds(&rt.state, &conn.namespace) {
                 update::restore_feeds(app, cache);
             }
@@ -98,11 +123,15 @@ pub async fn run(
                 run_effect(&mut rt, effect);
             }
         }
-        (None, Some(credential)) => {
+        (None, Bootstrap::FirstRun { variable }) => {
             app.ui.status = Some(super::status::Status::ConnectingWorkspace);
-            add_account(&rt, credential);
+            add_account(&rt, Credential::EnvVar(variable), AccountOrigin::Saved);
         }
-        (None, None) => update::open_workspaces(app),
+        (None, Bootstrap::Saved) => {
+            for effect in accounts::open_picker(app) {
+                run_effect(&mut rt, effect);
+            }
+        }
     }
 
     draw(terminal, app)?;
@@ -155,27 +184,6 @@ fn is_stale(lane: Lane, generation: Generation) -> bool {
     }
 }
 
-fn startup_connection(
-    app: &mut App,
-    loaded: &crate::store::Accounts,
-    make_client: &ClientFactory,
-) -> Option<Connection> {
-    let account = loaded
-        .active
-        .as_deref()
-        .and_then(|key| loaded.accounts.iter().find(|a| a.workspace_key == key))
-        .or_else(|| loaded.accounts.first())?;
-
-    if !app.session.activate(&account.workspace_key) {
-        return None;
-    }
-
-    Some(Connection {
-        api: make_client(account.credential.clone()),
-        namespace: account.namespace(),
-    })
-}
-
 async fn next_event(
     events: &mut EventStream,
     rx: &mut UnboundedReceiver<(Lane, Message)>,
@@ -211,6 +219,7 @@ fn run_effect(rt: &mut Runtime, effect: Effect) {
         },
         Effect::Platform(command) => dispatch_platform(rt.platform, &rt.tx, command),
         Effect::Image(command) => dispatch_image(rt, command),
+        Effect::CheckAccount(account) => dispatch_check(rt, *account),
     }
 }
 
@@ -223,7 +232,11 @@ fn settle_disconnected_store(rt: &Runtime) {
 fn run_runtime(rt: &mut Runtime, app: &mut App, command: RuntimeCommand) {
     match command {
         RuntimeCommand::SwitchWorkspace(account) => switch_workspace(rt, app, *account),
-        RuntimeCommand::AddAccount { credential } => add_account(rt, credential),
+        RuntimeCommand::AddAccount { credential, origin } => add_account(rt, credential, origin),
+        RuntimeCommand::ForgetAccount {
+            account,
+            was_active,
+        } => forget_account(rt, app, &account, was_active),
         RuntimeCommand::RefreshToken { workspace_key } => refresh_token(rt, app, workspace_key),
         RuntimeCommand::Reconnect => reconnect(rt, app),
         RuntimeCommand::BeginLogin => begin_login(rt),
@@ -233,127 +246,10 @@ fn run_runtime(rt: &mut Runtime, app: &mut App, command: RuntimeCommand) {
 fn settle_offline(rt: &Runtime, command: &ApiCommand) {
     let message = Message::Failed {
         target: command.failure_target(),
-        error: RequestError::Other("Not connected".to_string()),
+        error: RequestError::Other("Not connected".into()),
     };
 
     let _ = rt.tx.send((rt.lane(), message));
-}
-
-fn switch_workspace(rt: &mut Runtime, app: &mut App, account: Account) {
-    if !app.session.activate(&account.workspace_key) {
-        return;
-    }
-
-    if let Some(conn) = &rt.conn {
-        let cache = crate::store::build_cache(&app.workspace.feeds, &app.workspace.inbox, app.now);
-        crate::store::save_feeds(&rt.state, &conn.namespace, &cache);
-    }
-
-    rt.generation = rt.generation.next();
-    rt.conn = Some(Connection {
-        api: (rt.make_client)(account.credential.clone()),
-        namespace: account.namespace(),
-    });
-
-    app.reset_workspace();
-
-    crate::store::save_accounts(
-        &rt.state,
-        app.session.accounts(),
-        Some(&account.workspace_key),
-    );
-
-    if let Some(conn) = &rt.conn {
-        if let Some(cache) = crate::store::load_feeds(&rt.state, &conn.namespace) {
-            update::restore_feeds(app, cache);
-        }
-    }
-
-    for effect in update::initial_commands(app) {
-        run_effect(rt, effect);
-    }
-}
-
-fn add_account(rt: &Runtime, credential: Credential) {
-    let api = (rt.make_client)(credential.clone());
-    let tx = rt.tx.clone();
-
-    tokio::spawn(async move {
-        let message = match api.session().await {
-            Ok(session) => Message::AccountAdded {
-                account: Box::new(Account {
-                    workspace_key: session.org_url_key,
-                    org_name: session.org_name,
-                    credential,
-                }),
-            },
-            Err(error) => ephemeral_failure(error.to_string()),
-        };
-
-        let _ = tx.send((Lane::Host, message));
-    });
-}
-
-fn refresh_token(rt: &Runtime, app: &App, workspace_key: String) {
-    let Some(refresh_token) = app.session.refresh_token_for(&workspace_key) else {
-        let _ = rt
-            .tx
-            .send((Lane::Host, Message::RefreshFailed { workspace_key }));
-
-        return;
-    };
-
-    let tx = rt.tx.clone();
-
-    tokio::spawn(async move {
-        let message = match crate::oauth::refresh(&refresh_token).await {
-            Ok(token) => Message::TokenRefreshed {
-                workspace_key,
-                credential: Credential::OAuth(token),
-            },
-            Err(_) => Message::RefreshFailed { workspace_key },
-        };
-
-        let _ = tx.send((Lane::Host, message));
-    });
-}
-
-fn reconnect(rt: &mut Runtime, app: &mut App) {
-    let Some(account) = app.session.active_account().cloned() else {
-        return;
-    };
-
-    rt.generation = rt.generation.next();
-    rt.conn = Some(Connection {
-        api: (rt.make_client)(account.credential.clone()),
-        namespace: account.namespace(),
-    });
-
-    crate::store::save_accounts(
-        &rt.state,
-        app.session.accounts(),
-        app.session.active_workspace(),
-    );
-
-    if rt.conn.is_some() {
-        for effect in update::reconnect(app) {
-            run_effect(rt, effect);
-        }
-    }
-}
-
-fn begin_login(rt: &Runtime) {
-    let tx = rt.tx.clone();
-    let platform = rt.platform;
-
-    tokio::spawn(async move {
-        let message = match crate::oauth::login(platform).await {
-            Ok(credential) => Message::LoginSucceeded { credential },
-            Err(error) => ephemeral_failure(error.to_string()),
-        };
-
-        let _ = tx.send((Lane::Host, message));
-    });
 }
 
 fn classify(polled: Option<std::io::Result<CrosstermEvent>>) -> Event {
@@ -375,7 +271,7 @@ fn failed(target: FailureTarget, error: &crate::api::ApiError) -> Message {
 fn ephemeral_failure(error: String) -> Message {
     Message::Failed {
         target: FailureTarget::Ephemeral,
-        error: RequestError::Other(error),
+        error: RequestError::Other(error.into()),
     }
 }
 
@@ -427,7 +323,7 @@ fn dispatch_api(conn: &Connection, lane: Lane, tx: &Tx, command: ApiCommand) {
                     },
                     Ok(None) => Message::Failed {
                         target: on_failure,
-                        error: RequestError::Other(format!("Issue {target} not found")),
+                        error: RequestError::Other(format!("Issue {target} not found").into()),
                     },
                     Err(error) => failed(on_failure, &error),
                 })
@@ -651,6 +547,8 @@ mod tests {
     use super::*;
     use crate::api::fixture::FixtureClient;
     use crate::api::Page;
+    use crate::store::Account;
+    use crate::tui::accounts::CheckOutcome;
     use crate::tui::feed::Feed;
     use tempfile::TempDir;
 
@@ -780,7 +678,11 @@ mod tests {
     async fn an_account_added_after_a_generation_bump_still_lands() -> TestResult {
         let (mut rt, mut rx, _dir) = offline_runtime()?;
 
-        add_account(&rt, Credential::PersonalKey("k".into()));
+        add_account(
+            &rt,
+            Credential::PersonalKey("k".into()),
+            AccountOrigin::Saved,
+        );
         rt.generation = rt.generation.next();
 
         let (lane, message) = rx.recv().await.ok_or("an account reply")?;
@@ -954,6 +856,85 @@ mod tests {
         assert_eq!(rt.generation, Generation::START);
         assert!(rt.conn.is_none());
         assert_eq!(app.session.active_workspace(), Some("ws"));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switching_to_the_command_line_account_keeps_the_saved_active_workspace() -> TestResult
+    {
+        let (mut rt, _rx, _dir) = offline_runtime()?;
+        let mut app = App::new();
+
+        app.session.upsert_account(account("saved"));
+        switch_workspace(&mut rt, &mut app, account("saved"));
+
+        app.session
+            .add_command_line_account(account("command-line"));
+        switch_workspace(&mut rt, &mut app, account("command-line"));
+
+        let stored = crate::store::load_accounts(&rt.state);
+        assert_eq!(stored.active.as_deref(), Some("saved"));
+        assert!(
+            stored
+                .accounts
+                .iter()
+                .all(|a| a.workspace_key != "command-line"),
+            "an --api-key account is never written to disk"
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn forgetting_the_active_account_deletes_its_cache_and_disconnects() -> TestResult {
+        let doomed = account("doomed");
+        let namespace = doomed.namespace();
+        let (mut rt, _rx, _dir) = connected_runtime(&namespace)?;
+        let mut app = App::new();
+
+        app.session.upsert_account(doomed.clone());
+        app.session.upsert_account(account("kept"));
+        assert!(app.session.activate("doomed"));
+        crate::store::save_recent(&rt.state, &namespace, &[issue("i1")]);
+
+        let removal = app.session.remove_account("doomed").ok_or("a removal")?;
+        let generation = rt.generation;
+
+        forget_account(&mut rt, &mut app, &removal.account, removal.was_active);
+
+        assert!(crate::store::load_recent(&rt.state, &namespace).is_empty());
+        assert!(rt.conn.is_none());
+        assert_ne!(rt.generation, generation);
+        assert!(matches!(
+            app.overlay(),
+            crate::tui::overlay::Overlay::Workspaces(_)
+        ));
+
+        let stored = crate::store::load_accounts(&rt.state);
+        assert_eq!(stored.accounts.len(), 1);
+        assert_eq!(stored.active, None);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_account_check_reports_back_on_the_host_lane_without_a_connection() -> TestResult {
+        let (mut rt, mut rx, _dir) = offline_runtime()?;
+
+        run_effect(&mut rt, Effect::CheckAccount(Box::new(account("ws"))));
+        rt.generation = rt.generation.next();
+
+        let (lane, message) = rx.recv().await.ok_or("an account check reply")?;
+
+        assert!(!is_stale(lane, rt.generation));
+        assert!(matches!(
+            message,
+            Message::AccountChecked {
+                outcome: CheckOutcome::Reachable,
+                ..
+            }
+        ));
 
         Ok(())
     }

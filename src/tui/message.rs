@@ -1,6 +1,8 @@
+use super::accounts::{AccountOrigin, CheckOutcome};
 use super::feed::{FeedKey, FeedRequest};
 use super::focus::Reveal;
 use super::overlay::Compose;
+use super::problems::Report;
 use crate::api::{
     CommentId, Credential, IssueDetail, IssueId, IssueRef, IssueSummary, IssueUpdate, Label,
     NotificationItem, Page, ReactionId, ReactionTarget, SavedView, Session, StateOption, Team,
@@ -79,6 +81,7 @@ pub enum Message {
     },
     AccountAdded {
         account: Box<Account>,
+        origin: AccountOrigin,
     },
     LoginSucceeded {
         credential: Credential,
@@ -90,6 +93,11 @@ pub enum Message {
     RefreshFailed {
         workspace_key: String,
     },
+    AccountChecked {
+        workspace_key: String,
+        credential: Credential,
+        outcome: CheckOutcome,
+    },
     Failed {
         target: FailureTarget,
         error: RequestError,
@@ -98,18 +106,18 @@ pub enum Message {
 
 #[derive(Debug, Clone)]
 pub enum RequestError {
-    Unauthorised(String),
-    Other(String),
+    Unauthorised(Report),
+    Other(Report),
 }
 
 impl From<&crate::api::ApiError> for RequestError {
     fn from(error: &crate::api::ApiError) -> Self {
-        let message = error.to_string();
+        let report = Report::from(error);
 
         if error.is_auth() {
-            RequestError::Unauthorised(message)
+            RequestError::Unauthorised(report)
         } else {
-            RequestError::Other(message)
+            RequestError::Other(report)
         }
     }
 }
@@ -127,6 +135,7 @@ pub enum FailureTarget {
     UserSearch,
     LabelSearch,
     Compose(Box<ComposeRecovery>),
+    AddAccount(AccountOrigin),
     Ephemeral,
 }
 
@@ -144,6 +153,7 @@ pub enum Effect {
     Store(StoreCommand),
     Platform(PlatformCommand),
     Image(ImageCommand),
+    CheckAccount(Box<Account>),
 }
 
 #[derive(Debug, Clone)]
@@ -356,8 +366,17 @@ pub enum PlatformCommand {
 #[derive(Debug, Clone)]
 pub enum RuntimeCommand {
     SwitchWorkspace(Box<Account>),
-    AddAccount { credential: Credential },
-    RefreshToken { workspace_key: String },
+    AddAccount {
+        credential: Credential,
+        origin: AccountOrigin,
+    },
+    ForgetAccount {
+        account: Box<Account>,
+        was_active: bool,
+    },
+    RefreshToken {
+        workspace_key: String,
+    },
     Reconnect,
     BeginLogin,
 }

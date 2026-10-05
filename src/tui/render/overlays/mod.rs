@@ -6,6 +6,7 @@ pub mod labels;
 pub mod menu;
 pub mod picker;
 pub mod prefix;
+pub mod problems;
 pub mod reactions;
 pub mod search;
 pub mod workspaces;

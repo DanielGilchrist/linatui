@@ -4,7 +4,7 @@ use KeyCode::{BackTab, Backspace, Char, Down, Enter, Esc, Left, PageDown, PageUp
 use super::keymap::{Binding, Keymap};
 use super::keys::{
     Action, ConfirmInput, EditorInput, ImageInput, InputInput, LabelsInput, MenuInput, PickerInput,
-    ReactionInput, WorkspacesInput,
+    ProblemsInput, ReactionInput, RemoveInput, WorkspacesInput,
 };
 
 pub const BROWSE: Keymap<Action> = Keymap {
@@ -82,7 +82,7 @@ pub const BROWSE: Keymap<Action> = Keymap {
         Binding {
             action: Action::ClearRecent,
             keys: &[Char('x')],
-            label: "clear",
+            label: "clear all",
         },
         Binding {
             action: Action::HalfPageDown,
@@ -123,6 +123,11 @@ pub const BROWSE: Keymap<Action> = Keymap {
             action: Action::Workspaces,
             keys: &[Char('w')],
             label: "workspaces",
+        },
+        Binding {
+            action: Action::Problems,
+            keys: &[Char('!')],
+            label: "problems",
         },
         Binding {
             action: Action::ViewImage,
@@ -352,12 +357,72 @@ pub const WORKSPACES: Keymap<WorkspacesInput> = Keymap {
         Binding {
             action: WorkspacesInput::Accept,
             keys: &[Enter],
-            label: "select",
+            label: "switch",
+        },
+        Binding {
+            action: WorkspacesInput::Remove,
+            keys: &[Char('d')],
+            label: "remove",
         },
         Binding {
             action: WorkspacesInput::Cancel,
-            keys: &[Esc],
-            label: "cancel",
+            keys: &[Esc, Char('q')],
+            label: "close",
+        },
+    ],
+};
+
+pub const REMOVE: Keymap<RemoveInput> = Keymap {
+    bindings: &[
+        Binding {
+            action: RemoveInput::Confirm,
+            keys: &[Char('y'), Char('d')],
+            label: "remove",
+        },
+        Binding {
+            action: RemoveInput::Keep,
+            keys: &[Char('n'), Esc],
+            label: "keep",
+        },
+    ],
+};
+
+pub const PROBLEMS: Keymap<ProblemsInput> = Keymap {
+    bindings: &[
+        Binding {
+            action: ProblemsInput::Next,
+            keys: &[Char('j'), Down],
+            label: "move",
+        },
+        Binding {
+            action: ProblemsInput::Prev,
+            keys: &[Char('k'), Up],
+            label: "move",
+        },
+        Binding {
+            action: ProblemsInput::Act,
+            keys: &[Enter],
+            label: "fix",
+        },
+        Binding {
+            action: ProblemsInput::Copy,
+            keys: &[Char('y')],
+            label: "copy",
+        },
+        Binding {
+            action: ProblemsInput::Dismiss,
+            keys: &[Char('d')],
+            label: "dismiss",
+        },
+        Binding {
+            action: ProblemsInput::Clear,
+            keys: &[Char('c')],
+            label: "clear all",
+        },
+        Binding {
+            action: ProblemsInput::Close,
+            keys: &[Esc, Char('q'), Char('!')],
+            label: "close",
         },
     ],
 };

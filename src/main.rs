@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 use linear_tui::api::{self, fixture::FixtureClient, Client, Credential, IssueRef, LinearApi};
 use linear_tui::store::StateDir;
 use linear_tui::tui::render::theme::ColourMode;
+use linear_tui::tui::run::Bootstrap;
 use linear_tui::tui::{
     self,
     app::App,
@@ -15,6 +16,8 @@ use linear_tui::tui::{
     view::ViewKind,
 };
 use ratatui_image::picker::Picker;
+
+const API_KEY_VARIABLE: &str = "LINEAR_API_KEY";
 
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
@@ -65,23 +68,28 @@ async fn main() -> Result<()> {
         Some(Command::Record(record_args)) => {
             record(&resolve_api_key(&args.api_key)?, record_args).await
         }
-        None => run_tui(bootstrap_credential(&args.api_key)).await,
+        None => run_tui(bootstrap(args.api_key)).await,
     }
 }
 
-fn resolve_api_key(flag: &Option<String>) -> Result<String> {
-    flag.clone()
-        .or_else(|| std::env::var("LINEAR_API_KEY").ok())
-        .ok_or_else(|| anyhow!("Provide an API key via --api-key or LINEAR_API_KEY"))
+fn resolve_api_key(api_key: &Option<String>) -> Result<String> {
+    api_key
+        .clone()
+        .or_else(|| std::env::var(API_KEY_VARIABLE).ok())
+        .ok_or_else(|| anyhow!("Provide an API key via --api-key or {API_KEY_VARIABLE}"))
 }
 
-fn bootstrap_credential(flag: &Option<String>) -> Option<Credential> {
-    flag.clone()
-        .or_else(|| std::env::var("LINEAR_API_KEY").ok())
-        .map(Credential::PersonalKey)
+fn bootstrap(api_key: Option<String>) -> Bootstrap {
+    match (api_key, std::env::var_os(API_KEY_VARIABLE)) {
+        (Some(key), _) => Bootstrap::CommandLine(key),
+        (None, Some(_)) => Bootstrap::FirstRun {
+            variable: API_KEY_VARIABLE.to_string(),
+        },
+        (None, None) => Bootstrap::Saved,
+    }
 }
 
-async fn run_tui(bootstrap: Option<Credential>) -> Result<()> {
+async fn run_tui(bootstrap: Bootstrap) -> Result<()> {
     let make_client: tui::run::ClientFactory =
         Arc::new(|credential| Arc::new(Client::new(credential)) as Arc<dyn LinearApi>);
 
