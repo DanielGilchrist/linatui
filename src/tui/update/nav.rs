@@ -2,14 +2,13 @@ use std::num::NonZeroUsize;
 
 use ratatui::widgets::ListState;
 
-use super::feed::{
-    access_active, access_feed, access_focused_panel, load_more, load_more_for_focus,
-    prefetch_selected_view,
-};
 use super::issue::open_issue;
 use crate::api::{IssueId, IssueRef, IssueSummary};
 use crate::tui::app::{App, Zoom};
-use crate::tui::feed::FeedKey;
+use crate::tui::feed::{
+    access_active, access_feed, access_focused_panel, load_more, load_more_for_focus,
+    prefetch_selected_view, FeedKey,
+};
 use crate::tui::focus::{
     select_edge, DetailView, Direction, Edge, Focus, LeftPanel, Origin, PANELS,
 };
@@ -18,13 +17,13 @@ use crate::tui::overlay::Overlay;
 use crate::tui::saved_views::ViewSurface;
 use crate::tui::view::ViewKind;
 
-pub(super) fn clamp_selection(state: &mut ListState, len: usize) {
+pub(crate) fn clamp_selection(state: &mut ListState, len: usize) {
     let selected = state.selected().unwrap_or(0);
 
     state.select(Some(selected.min(len.saturating_sub(1))));
 }
 
-pub(super) fn cycle_panel(app: &mut App, direction: Direction) -> Effects {
+pub(crate) fn cycle_panel(app: &mut App, direction: Direction) -> Effects {
     let leaving_view = app.focus().is_view();
     let count = PANELS.len();
     let current = PANELS
@@ -85,7 +84,7 @@ fn with_summary(issue: &IssueSummary) -> (IssueRef, Option<IssueSummary>) {
     (issue.id.clone().into(), Some(issue.clone()))
 }
 
-pub(super) fn jump_panel(app: &mut App, index: usize) -> Effects {
+pub(crate) fn jump_panel(app: &mut App, index: usize) -> Effects {
     let leaving_view = app.focus().is_view();
 
     match app.panel_at(index) {
@@ -100,7 +99,7 @@ pub(super) fn jump_panel(app: &mut App, index: usize) -> Effects {
     access_focused_panel(app)
 }
 
-pub(super) fn ascend(app: &mut App) -> Effects {
+pub(crate) fn ascend(app: &mut App) -> Effects {
     if app.ui.find_query.take().is_some() {
         return Effects::default();
     }
@@ -124,7 +123,7 @@ pub(super) fn ascend(app: &mut App) -> Effects {
     Effects::default()
 }
 
-pub(super) fn leave_detail(app: &mut App) {
+pub(crate) fn leave_detail(app: &mut App) {
     match app.take_origin() {
         Origin::Panel(panel) => app.focus_panel(panel),
         Origin::View(surface) => app.open_view_surface(*surface),
@@ -135,7 +134,7 @@ pub(super) fn leave_detail(app: &mut App) {
     }
 }
 
-pub(super) fn descend(app: &mut App) -> Effects {
+pub(crate) fn descend(app: &mut App) -> Effects {
     match app.focus().clone() {
         Focus::SavedViews => open_view(app),
         Focus::MyWork | Focus::Recent | Focus::View(_) => {
@@ -150,7 +149,7 @@ pub(super) fn descend(app: &mut App) -> Effects {
     }
 }
 
-pub(super) fn open_team(app: &mut App) -> Effects {
+pub(crate) fn open_team(app: &mut App) -> Effects {
     let Some(surface) = app.teams().selected().map(ViewSurface::team) else {
         return Effects::default();
     };
@@ -161,7 +160,7 @@ pub(super) fn open_team(app: &mut App) -> Effects {
     command
 }
 
-pub(super) fn open_view(app: &mut App) -> Effects {
+pub(crate) fn open_view(app: &mut App) -> Effects {
     let Some(view) = app.workspace.saved_views.selected_view().cloned() else {
         return Effects::default();
     };
@@ -172,7 +171,7 @@ pub(super) fn open_view(app: &mut App) -> Effects {
     command
 }
 
-pub(super) fn cycle_view_group(app: &mut App) {
+pub(crate) fn cycle_view_group(app: &mut App) {
     let keep = app.view_selected_issue().map(|issue| issue.id.clone());
     if let Some(view) = app.view_mut() {
         view.display.cycle_group();
@@ -180,7 +179,7 @@ pub(super) fn cycle_view_group(app: &mut App) {
     reselect_view(app, keep);
 }
 
-pub(super) fn cycle_view_sort(app: &mut App) {
+pub(crate) fn cycle_view_sort(app: &mut App) {
     let keep = app.view_selected_issue().map(|issue| issue.id.clone());
     if let Some(view) = app.view_mut() {
         view.display.cycle_sort();
@@ -188,7 +187,7 @@ pub(super) fn cycle_view_sort(app: &mut App) {
     reselect_view(app, keep);
 }
 
-pub(super) fn reselect_view(app: &mut App, keep: Option<IssueId>) {
+pub(crate) fn reselect_view(app: &mut App, keep: Option<IssueId>) {
     let pos = keep
         .and_then(|id| {
             let issues = app.view_issues()?;
@@ -204,7 +203,7 @@ pub(super) fn reselect_view(app: &mut App, keep: Option<IssueId>) {
     }
 }
 
-pub(super) fn history_step(app: &mut App, direction: Direction) -> Effects {
+pub(crate) fn history_step(app: &mut App, direction: Direction) -> Effects {
     if app.workspace.recently_viewed.is_empty() {
         return Effects::default();
     }
@@ -227,17 +226,17 @@ pub(super) fn history_step(app: &mut App, direction: Direction) -> Effects {
     open_issue(app, issue.id.clone().into(), Some(issue), origin)
 }
 
-pub(super) fn move_selection(app: &mut App, direction: Direction) -> Effects {
+pub(crate) fn move_selection(app: &mut App, direction: Direction) -> Effects {
     app.step_selection(direction);
     prefetch_selected_view(app).or_else(|| load_more_for_focus(app))
 }
 
-pub(super) fn scroll_half(app: &mut App, direction: Direction) -> Effects {
+pub(crate) fn scroll_half(app: &mut App, direction: Direction) -> Effects {
     app.scroll_half_page(direction);
     load_more_for_focus(app)
 }
 
-pub(super) fn jump_edge(app: &mut App, edge: Edge) -> Effects {
+pub(crate) fn jump_edge(app: &mut App, edge: Edge) -> Effects {
     let mut overlay = app.take_overlay();
 
     let commands = match &mut overlay {
@@ -278,7 +277,7 @@ pub(super) fn jump_edge(app: &mut App, edge: Edge) -> Effects {
     commands
 }
 
-pub(super) fn cycle_view(app: &mut App, direction: Direction) -> Effects {
+pub(crate) fn cycle_view(app: &mut App, direction: Direction) -> Effects {
     match app.focus().clone() {
         Focus::MyWork => {
             let next = direction.wrap(app.active_view_index(), app.ui.views.len());
@@ -305,7 +304,7 @@ fn cycle_mode(app: &mut App, direction: Direction) -> Effects {
     access_feed(app, key)
 }
 
-pub(super) fn select_view(app: &mut App, index: usize) -> Effects {
+pub(crate) fn select_view(app: &mut App, index: usize) -> Effects {
     app.focus_my_work();
     app.ui.view_state.select(Some(index));
     app.ui.list_state.select(Some(0));

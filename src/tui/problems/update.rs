@@ -1,8 +1,7 @@
 use crossterm::event::KeyEvent;
 
-use super::{Problem, ProblemsView, Remedy, Report};
+use super::{Problem, ProblemsInput, ProblemsView, Remedy, Report};
 use crate::tui::accounts::{self, Workspaces};
-use crate::tui::action::ProblemsInput;
 use crate::tui::app::App;
 use crate::tui::focus::{navigate_list, Direction};
 use crate::tui::message::{Effect, PlatformCommand};

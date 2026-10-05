@@ -2,9 +2,9 @@ use std::num::NonZeroUsize;
 
 use ratatui::widgets::ListState;
 
-use super::overlay::Search;
 use super::saved_views::ViewSurface;
 use crate::api::{IssueRef, IssueSummary};
+use crate::tui::search::Search;
 
 #[derive(Debug, Clone)]
 pub enum Focus {

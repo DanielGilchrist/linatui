@@ -5,17 +5,16 @@ use ratatui::style::Style;
 use ratatui::widgets::ListState;
 
 use super::cache::{Cache, CacheStatus, RefreshPolicy, Remote};
-use super::feed::{Feed, FeedKey, FeedStore};
 use super::markdown;
 use super::message::EncodeImage;
 use super::render::image::{DrawnImage, EncodeFailure, Encoded, Loaded};
 use super::saved_views::SavedViewsPanel;
 use super::view::{View, ViewKind};
-use crate::api::ImageUrl;
 use crate::api::{
-    IssueDetail, IssueSummary, NotificationItem, Session, StateOption, Team, TeamId, Timestamp,
-    User,
+    ImageUrl, IssueDetail, IssueSummary, NotificationItem, Session, StateOption, Team, TeamId,
+    Timestamp, User,
 };
+use crate::tui::feed::{Feed, FeedKey, FeedStore};
 
 const IMAGE_REFRESH: RefreshPolicy = RefreshPolicy::new(24 * 60 * 60, 7 * 24 * 60 * 60);
 

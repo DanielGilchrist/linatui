@@ -1,7 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use linear_tui::tui::action::{
-    is_quit, Action, ConfirmInput, LabelsInput, PickerInput, ReactionInput, BROWSE, COMMENTS_KEYS,
-    DETAIL_HINTS, DETAIL_KEYS, EDIT_GROUP, GO_GROUP, LABELS, MY_WORK_HINTS,
+    is_quit, Action, ConfirmInput, PickerInput, BROWSE, COMMENTS_KEYS, DETAIL_HINTS, DETAIL_KEYS,
+    EDIT_GROUP, GO_GROUP, MY_WORK_HINTS,
 };
 
 fn key(code: KeyCode) -> KeyEvent {
@@ -158,39 +158,6 @@ fn react_is_bound_in_reading_and_comments() {
 }
 
 #[test]
-fn reactions_overlay_keymap() {
-    assert_eq!(
-        ReactionInput::from_key(key(KeyCode::Char('h'))),
-        Some(ReactionInput::Left)
-    );
-    assert_eq!(
-        ReactionInput::from_key(key(KeyCode::Char('l'))),
-        Some(ReactionInput::Right)
-    );
-    assert_eq!(
-        ReactionInput::from_key(key(KeyCode::Char('k'))),
-        Some(ReactionInput::Up)
-    );
-    assert_eq!(
-        ReactionInput::from_key(key(KeyCode::Char('j'))),
-        Some(ReactionInput::Down)
-    );
-    assert_eq!(
-        ReactionInput::from_key(key(KeyCode::Enter)),
-        Some(ReactionInput::Toggle)
-    );
-    assert_eq!(
-        ReactionInput::from_key(key(KeyCode::Char('c'))),
-        Some(ReactionInput::Custom)
-    );
-    assert_eq!(
-        ReactionInput::from_key(key(KeyCode::Esc)),
-        Some(ReactionInput::Cancel)
-    );
-    assert_eq!(ReactionInput::from_key(key(KeyCode::Char('z'))), None);
-}
-
-#[test]
 fn edit_group_resolves_field_edits() {
     assert_eq!(
         EDIT_GROUP.resolve(key(KeyCode::Char('s'))),
@@ -209,22 +176,6 @@ fn edit_group_resolves_field_edits() {
         Some(Action::SetLabels)
     );
     assert_eq!(Action::from_key(key(KeyCode::Char('s'))), None);
-}
-
-#[test]
-fn labels_keymap_resolves_navigation_and_commit() {
-    assert_eq!(LABELS.resolve(key(KeyCode::Tab)), Some(LabelsInput::Toggle));
-    assert_eq!(
-        LABELS.resolve(key(KeyCode::Char(' '))),
-        Some(LabelsInput::Toggle)
-    );
-    assert_eq!(
-        LABELS.resolve(key(KeyCode::Enter)),
-        Some(LabelsInput::Submit)
-    );
-    assert_eq!(LABELS.resolve(key(KeyCode::Down)), Some(LabelsInput::Next));
-    assert_eq!(LABELS.resolve(key(KeyCode::Esc)), Some(LabelsInput::Cancel));
-    assert_eq!(LABELS.resolve(key(KeyCode::Char('x'))), None);
 }
 
 #[test]

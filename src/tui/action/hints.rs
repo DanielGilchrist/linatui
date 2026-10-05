@@ -1,8 +1,5 @@
 use super::keymap::Hint;
-use super::keys::{
-    Action, ConfirmInput, EditorInput, ImageInput, InputInput, LabelsInput, MenuInput, PickerInput,
-    ProblemsInput, ReactionInput, RemoveInput, WorkspacesInput,
-};
+use super::keys::{Action, ConfirmInput, InputInput, MenuInput, PickerInput};
 
 pub const MY_WORK_HINTS: &[Hint<Action>] = &[
     Hint::Bound(Action::SelectNext),
@@ -129,67 +126,6 @@ pub const SEARCHABLE_PICKER_HINTS: &[Hint<PickerInput>] = &[
     Hint::Bound(PickerInput::Cancel),
 ];
 
-pub const WORKSPACES_HINTS: &[Hint<WorkspacesInput>] = &[
-    Hint::Bound(WorkspacesInput::Accept),
-    Hint::Bound(WorkspacesInput::Remove),
-    Hint::Bound(WorkspacesInput::Cancel),
-];
-
-pub const REMOVE_HINTS: &[Hint<RemoveInput>] = &[
-    Hint::Bound(RemoveInput::Confirm),
-    Hint::Bound(RemoveInput::Keep),
-];
-
-pub const PROBLEMS_FIX_HINTS: &[Hint<ProblemsInput>] = &[
-    Hint::Bound(ProblemsInput::Act),
-    Hint::Bound(ProblemsInput::Next),
-    Hint::Bound(ProblemsInput::Copy),
-    Hint::Bound(ProblemsInput::Dismiss),
-    Hint::Bound(ProblemsInput::Clear),
-    Hint::Bound(ProblemsInput::Close),
-];
-
-pub const PROBLEMS_HINTS: &[Hint<ProblemsInput>] = &[
-    Hint::Bound(ProblemsInput::Next),
-    Hint::Bound(ProblemsInput::Copy),
-    Hint::Bound(ProblemsInput::Dismiss),
-    Hint::Bound(ProblemsInput::Clear),
-    Hint::Bound(ProblemsInput::Close),
-];
-
-pub const IMAGE_HINTS: &[Hint<ImageInput>] = &[
-    Hint::Pair {
-        forward: ImageInput::Next,
-        back: ImageInput::Prev,
-        label: "next/prev",
-    },
-    Hint::Every(ImageInput::Close),
-];
-
-pub const REACTIONS_HINTS: &[Hint<ReactionInput>] = &[
-    Hint::Literal {
-        keys: "h/l",
-        label: "move",
-    },
-    Hint::Literal {
-        keys: "j/k",
-        label: "row",
-    },
-    Hint::Bound(ReactionInput::Toggle),
-    Hint::Bound(ReactionInput::Custom),
-    Hint::Bound(ReactionInput::Cancel),
-];
-
-pub const LABELS_HINTS: &[Hint<LabelsInput>] = &[
-    Hint::Literal {
-        keys: "type",
-        label: "search",
-    },
-    Hint::Bound(LabelsInput::Toggle),
-    Hint::Bound(LabelsInput::Submit),
-    Hint::Bound(LabelsInput::Cancel),
-];
-
 pub const TEAM_VIEW_HINTS: &[Hint<Action>] = &[
     Hint::Bound(Action::SelectNext),
     Hint::Bound(Action::Descend),
@@ -235,17 +171,4 @@ pub const INPUT_HINTS: &[Hint<InputInput>] = &[
     },
     Hint::Bound(InputInput::Submit),
     Hint::Bound(InputInput::Cancel),
-];
-
-pub const EDITOR_HINTS: &[Hint<EditorInput>] = &[
-    Hint::Literal {
-        keys: "C-s",
-        label: "post",
-    },
-    Hint::Bound(EditorInput::Newline),
-    Hint::Literal {
-        keys: "↑/↓/←/→",
-        label: "move",
-    },
-    Hint::Bound(EditorInput::Cancel),
 ];

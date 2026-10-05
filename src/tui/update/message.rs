@@ -1,10 +1,3 @@
-use super::feed::{
-    access_feed, feed_keep_id, reconcile_feed, resolve, revalidate_focus, selected_view_key,
-};
-use super::issue::{
-    fill_picker, found_users, newest_comment_index, open_editor, place_editor, status_items,
-    stop_assign_picker,
-};
 use super::nav::clamp_selection;
 use crate::api::{
     Credential, IssueDetail, IssueSummary, Label, NotificationItem, Page, Session, StateOption,
@@ -14,16 +7,18 @@ use crate::store::Account;
 use crate::tui::accounts::{self, AccountOrigin, AuthState, CheckOutcome};
 use crate::tui::app::App;
 use crate::tui::cache::Stale;
-use crate::tui::feed::{FeedKey, FeedRequest};
+use crate::tui::comments;
+use crate::tui::feed::{feed_keep_id, revalidate_focus, FeedKey, FeedRequest};
 use crate::tui::focus::{Cursor, DetailView, Focus, LeftPanel, Reveal, Scroll};
+use crate::tui::issue_edit::{stop_assign_picker, LabelResults};
 use crate::tui::message::{
-    ApiCommand, Commands, ComposeRecovery, Effect, Effects, FailureTarget, Message, RequestError,
-    RuntimeCommand, StoreCommand,
+    ApiCommand, Commands, Effect, Effects, FailureTarget, Message, RequestError, RuntimeCommand,
+    StoreCommand,
 };
-use crate::tui::overlay::{LabelResults, Overlay, PickerKind};
 use crate::tui::problems::{self, Remedy, Report};
 use crate::tui::status::Status;
 use crate::tui::view::ViewKind;
+use crate::tui::{feed, images, issue_edit};
 
 enum Transition {
     SessionLoaded(Session),
@@ -260,84 +255,28 @@ fn commit(app: &mut App, transition: Transition) -> Commands {
             request,
             page,
             keep,
-        } => {
-            if !app.apply_feed(&key, &request, page) {
-                return Commands::default();
-            }
-
-            app.clear_transient_status();
-            reconcile_feed(app, &key, keep);
-
-            match request {
-                FeedRequest::Refresh => Commands::from(Effect::Store(StoreCommand::SaveFeeds(
-                    app.persisted_cache(),
-                ))),
-                FeedRequest::LoadMore { .. } => Commands::default(),
-            }
-        }
+        } => feed::commit_feed(app, &key, &request, page, keep),
         Transition::InboxApplied {
             request,
             page,
             active,
             keep,
-        } => {
-            if !app.apply_inbox(&request, page) {
-                return Commands::default();
-            }
-
-            app.clear_transient_status();
-
-            if active {
-                let idx = resolve(
-                    app.workspace.inbox.items(),
-                    keep.as_ref(),
-                    app.ui.list_state.selected(),
-                );
-                app.ui.list_state.select(idx);
-            }
-
-            match request {
-                FeedRequest::Refresh => Commands::from(Effect::Store(StoreCommand::SaveFeeds(
-                    app.persisted_cache(),
-                ))),
-                FeedRequest::LoadMore { .. } => Commands::default(),
-            }
-        }
-        Transition::CustomViewsLoaded(views) => {
-            app.workspace.saved_views.views.set(views, app.now);
-
-            let len = app.workspace.saved_views.list().len();
-            clamp_selection(&mut app.workspace.saved_views.state, len);
-
-            selected_view_key(app)
-                .map(|key| access_feed(app, key))
-                .unwrap_or_default()
-                .into()
-        }
+        } => feed::commit_inbox(app, &request, page, active, keep),
+        Transition::CustomViewsLoaded(views) => feed::commit_custom_views(app, views),
         Transition::ImageLoaded { url, image } => {
-            let loaded = crate::tui::render::image::load(*image);
-            app.workspace.set_image(&url, loaded, app.now);
-
+            images::commit_loaded(app, &url, *image);
             Commands::default()
         }
         Transition::ImageFailed { url, reason } => {
-            app.workspace.fail_image(&url, reason.to_string());
-
+            images::commit_failed(app, &url, &reason);
             Commands::default()
         }
         Transition::ImageEncoded { url, size, encoded } => {
-            app.workspace
-                .settle_encode(&url, size, encoded.map(|encoded| *encoded));
-
+            images::commit_encoded(app, &url, size, encoded.map(|encoded| *encoded));
             Commands::default()
         }
-        Transition::TeamsLoaded(mut teams) => {
-            teams.sort_by(|a, b| a.key.cmp(&b.key));
-            app.workspace.teams.teams.set(teams, app.now);
-
-            let len = app.workspace.teams.list().len();
-            clamp_selection(&mut app.workspace.teams.state, len);
-
+        Transition::TeamsLoaded(teams) => {
+            feed::commit_teams(app, teams);
             Commands::default()
         }
         Transition::DetailLoaded {
@@ -365,51 +304,19 @@ fn commit(app: &mut App, transition: Transition) -> Commands {
             Commands::default()
         }
         Transition::StatesLoaded { team_id, states } => {
-            let items = status_items(&states);
-
-            app.workspace
-                .states
-                .get_or_default(&team_id)
-                .set(states, app.now);
-
-            if let Some(picker) = app.picker_mut() {
-                if picker.kind == PickerKind::Status && picker.target_team == team_id {
-                    fill_picker(picker, items);
-                }
-            }
+            issue_edit::commit_states_loaded(app, team_id, states);
             Commands::default()
         }
         Transition::MembersLoaded { team_id, members } => {
-            app.workspace
-                .members
-                .get_or_default(&team_id)
-                .set(members.clone(), app.now);
-
-            if let Some(editor) = app.editor_mut() {
-                if editor.target_team == team_id {
-                    editor.set_members(members);
-                }
-            }
+            issue_edit::commit_members_loaded(app, team_id, members);
             Commands::default()
         }
         Transition::UsersFound { query, users } => {
-            if let Some(picker) = app.picker_mut() {
-                if picker.searching() == Some(query.as_str()) {
-                    fill_picker(picker, found_users(users));
-                    picker.settle_search();
-                }
-            }
+            issue_edit::commit_users_found(app, &query, users);
             Commands::default()
         }
         Transition::LabelsFound { query, labels } => {
-            if let Some(overlay) = app.labels_mut() {
-                if overlay.query == query {
-                    overlay.results = LabelResults::Loaded(labels);
-
-                    let len = overlay.results().len();
-                    clamp_selection(&mut overlay.state, len);
-                }
-            }
+            issue_edit::commit_labels_found(app, &query, labels);
             Commands::default()
         }
         Transition::IssueUpdated { id, on_detail } => {
@@ -532,7 +439,7 @@ fn commit_detail(
     let summary = IssueSummary::from_detail(detail);
     let len = detail.thread_len();
     let newest = match reveal {
-        Reveal::NewestComment => newest_comment_index(detail),
+        Reveal::NewestComment => comments::newest_comment_index(detail),
         Reveal::Keep | Reveal::Top | Reveal::Bottom => None,
     };
 
@@ -609,10 +516,10 @@ fn commit_failure(app: &mut App, target: FailureTarget, error: RequestError) -> 
             report_failure(app, report, remedy);
 
             if command.is_empty() {
-                return recover_compose(app, *recovery).into();
+                return comments::recover_compose(app, *recovery).into();
             }
 
-            reopen_compose_cached(app, *recovery);
+            comments::reopen_compose_cached(app, *recovery);
 
             return command;
         }
@@ -632,40 +539,6 @@ fn report_failure(app: &mut App, report: Report, remedy: Remedy) {
     }
 
     problems::report(app, report, remedy);
-}
-
-fn recoverable(app: &App, recovery: ComposeRecovery) -> Option<ComposeRecovery> {
-    matches!(app.overlay(), Overlay::None).then_some(recovery)
-}
-
-fn recover_compose(app: &mut App, recovery: ComposeRecovery) -> Effects {
-    let Some(recovery) = recoverable(app, recovery) else {
-        return Effects::default();
-    };
-
-    let ComposeRecovery {
-        issue_id,
-        team_id,
-        compose,
-        body,
-    } = recovery;
-
-    open_editor(app, issue_id, compose, team_id, Some(&body))
-}
-
-fn reopen_compose_cached(app: &mut App, recovery: ComposeRecovery) {
-    let Some(recovery) = recoverable(app, recovery) else {
-        return;
-    };
-
-    let ComposeRecovery {
-        issue_id,
-        team_id,
-        compose,
-        body,
-    } = recovery;
-
-    place_editor(app, issue_id, compose, &team_id, Some(&body));
 }
 
 fn refreshable(app: &App) -> Option<String> {

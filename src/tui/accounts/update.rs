@@ -1,9 +1,11 @@
 use crossterm::event::KeyEvent;
 
-use super::{AccountOrigin, CheckOutcome, WorkspaceRow, Workspaces, WorkspacesMode};
+use super::{
+    AccountOrigin, CheckOutcome, RemoveInput, WorkspaceRow, Workspaces, WorkspacesInput,
+    WorkspacesMode,
+};
 use crate::api::Credential;
 use crate::store::Account;
-use crate::tui::action::{RemoveInput, WorkspacesInput};
 use crate::tui::app::App;
 use crate::tui::focus::{navigate_list, Direction};
 use crate::tui::message::{Commands, Effect, Effects, RequestError, RuntimeCommand};

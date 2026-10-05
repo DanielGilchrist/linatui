@@ -47,7 +47,7 @@ pub enum WorkspacesMode {
 pub struct Workspaces {
     pub rows: Vec<WorkspaceRow>,
     pub state: ListState,
-    pub mode: WorkspacesMode,
+    pub(super) mode: WorkspacesMode,
 }
 
 impl Workspaces {

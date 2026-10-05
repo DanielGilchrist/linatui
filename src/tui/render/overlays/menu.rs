@@ -7,14 +7,16 @@ use ratatui::{
 
 use super::super::theme::{self, Emphasis};
 use super::super::widgets::StyledList;
-use crate::tui::layout;
 use crate::tui::overlay::{Menu, MenuRow};
+use crate::tui::render::image::DrawnImage;
+use crate::tui::render::{clear, OverlayData, OverlayView};
+use crate::tui::{action, layout};
 
-pub fn area(frame_area: Rect) -> Rect {
+fn area(frame_area: Rect) -> Rect {
     layout::centred_rect(frame_area, 44, 70)
 }
 
-pub fn render(menu: &mut Menu, frame: &mut Frame, area: Rect) {
+fn render(menu: &mut Menu, frame: &mut Frame, area: Rect) {
     let items = menu_items(menu);
 
     let keybindings = StyledList::new("Keybindings")
@@ -49,4 +51,20 @@ fn menu_items(menu: &Menu) -> Vec<ListItem<'static>> {
             ])),
         })
         .collect()
+}
+
+impl OverlayView for Menu {
+    fn hints(&self, data: &OverlayData) -> String {
+        let _ = data;
+
+        action::MENU.hint_bar(action::MENU_HINTS)
+    }
+
+    fn draw(&mut self, data: &OverlayData, frame: &mut Frame) -> Option<DrawnImage> {
+        let _ = data;
+        let area = clear(frame, area(frame.area()));
+        render(self, frame, area);
+
+        None
+    }
 }

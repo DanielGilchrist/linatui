@@ -2,10 +2,10 @@ use ratatui::widgets::ListState;
 
 use super::cache::Remote;
 use super::display::Display;
-use super::feed::{FeedKey, FeedStore};
 use super::focus::{Direction, LeftPanel};
 use super::team::{TeamMode, TeamSurface};
 use crate::api::{IssueSummary, SavedView, Team};
+use crate::tui::feed::{FeedKey, FeedStore};
 
 pub struct SavedViewsPanel {
     pub views: Remote<Vec<SavedView>>,

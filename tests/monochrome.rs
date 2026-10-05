@@ -1,5 +1,6 @@
 use linear_tui::api::fixture::FixtureClient;
-use linear_tui::api::{Credential, LinearApi, Timestamp};
+use linear_tui::api::prelude::*;
+use linear_tui::api::{Credential, Timestamp};
 use linear_tui::store::Account;
 use linear_tui::tui::app::App;
 use linear_tui::tui::cache::Remote;

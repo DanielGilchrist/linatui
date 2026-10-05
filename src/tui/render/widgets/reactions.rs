@@ -2,7 +2,7 @@ use ratatui::text::{Line, Span};
 
 use super::super::theme;
 use crate::api::Reaction;
-use crate::tui::emoji;
+use crate::tui::reactions;
 
 pub fn reaction_chips(reactions: &[Reaction]) -> Option<Line<'static>> {
     if reactions.is_empty() {
@@ -34,7 +34,7 @@ pub fn reaction_chips(reactions: &[Reaction]) -> Option<Line<'static>> {
         };
 
         spans.push(Span::styled(
-            format!("{} {count}", emoji::glyph(&name)),
+            format!("{} {count}", reactions::glyph(&name)),
             style,
         ));
 

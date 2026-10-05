@@ -1,38 +1,35 @@
+pub(crate) mod format;
+pub mod image;
+pub(crate) mod overlays;
+mod snapshot;
+pub(crate) mod surfaces;
+pub mod theme;
+pub(crate) mod widgets;
+
+pub use snapshot::{render_styled_to_string, render_to_string};
+
+use image::DrawnImage;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     text::Text,
     widgets::ListState,
     Frame,
 };
+use surfaces::Viewport;
+use theme::Emphasis;
+use widgets::text_panel;
 
 use super::accounts::{Active, SessionState};
-use super::action;
 use super::app::{App, Ui, Zoom};
-use super::feed::{Feed, FeedKey, FeedStore};
+use super::feed::FeedStore;
 use super::focus::{DetailView, Focus, LeftPanel, Scroll, PANELS};
-use super::layout;
-use super::overlay::{Menu, ModalOverlay, Overlay, Picker, PrefixUnder, Search};
+use super::overlay::Overlay;
 use super::problems::{Problems, Remedy};
 use super::spinner::Spinner;
 use super::view::{ViewKind, Views};
 use super::workspace::{ImageStore, WorkspaceData};
+use super::{action, layout, search};
 use crate::api::{IssueDetail, IssueSummary, Timestamp};
-use image::DrawnImage;
-
-pub mod image;
-
-mod format;
-mod overlays;
-mod snapshot;
-mod surfaces;
-pub mod theme;
-mod widgets;
-
-pub use snapshot::{render_styled_to_string, render_to_string};
-
-use surfaces::Viewport;
-use theme::Emphasis;
-use widgets::text_panel;
 
 const LEFT_PCT: u16 = 38;
 const COLLAPSED_PEEK: usize = 2;
@@ -87,14 +84,14 @@ fn render_zoomed(app: &mut App, frame: &mut Frame, area: Rect) {
     app.ui.viewport = rows;
 }
 
-struct OverlayData<'a> {
-    feeds: &'a FeedStore,
-    images: &'a ImageStore,
-    problems: &'a Problems,
-    session: &'a SessionState,
-    now: Timestamp,
-    spinner: Spinner,
-    in_flight: bool,
+pub(crate) struct OverlayData<'a> {
+    pub(crate) feeds: &'a FeedStore,
+    pub(crate) images: &'a ImageStore,
+    pub(crate) problems: &'a Problems,
+    pub(crate) session: &'a SessionState,
+    pub(crate) now: Timestamp,
+    pub(crate) spinner: Spinner,
+    pub(crate) in_flight: bool,
 }
 
 impl<'a> OverlayData<'a> {
@@ -118,117 +115,54 @@ fn render_overlay(
     data: &OverlayData,
     frame: &mut Frame,
 ) -> Option<DrawnImage> {
-    use ratatui::widgets::Clear;
+    overlay_view_mut(overlay).and_then(|view| view.draw(data, frame))
+}
 
-    let frame_area = frame.area();
-    let OverlayData {
-        feeds,
-        images,
-        problems,
-        session,
-        now,
-        spinner,
-        in_flight,
-    } = *data;
+pub(crate) trait OverlayView {
+    fn hints(&self, data: &OverlayData) -> String;
+    fn draw(&mut self, data: &OverlayData, frame: &mut Frame) -> Option<DrawnImage>;
+}
 
+pub(crate) fn clear(frame: &mut Frame, area: Rect) -> Rect {
+    frame.render_widget(ratatui::widgets::Clear, area);
+
+    area
+}
+
+fn overlay_view(overlay: &Overlay) -> Option<&dyn OverlayView> {
     match overlay {
-        Overlay::Picker(picker) => render_picker(picker, in_flight, spinner, frame),
-        Overlay::Confirm(confirm) => {
-            let area = overlays::confirm::area(frame_area);
-            frame.render_widget(Clear, area);
-            overlays::confirm::render(confirm, frame, area);
-        }
-        Overlay::Menu(menu) => render_menu(menu, frame),
-        Overlay::Input(input) => {
-            let area = overlays::input::area(frame_area);
-            frame.render_widget(Clear, area);
-            overlays::input::render(input, frame, area);
-        }
-        Overlay::Editor(editor) => {
-            let area = overlays::editor::area(frame_area);
-            frame.render_widget(Clear, area);
-            overlays::editor::render(editor, frame, area);
-        }
-        Overlay::Search(search) => render_search(search, feeds, spinner, frame),
-        Overlay::Prefix(prefix) => match &mut prefix.under {
-            PrefixUnder::Modal(ModalOverlay::Picker(picker)) => {
-                render_picker(picker, in_flight, spinner, frame)
-            }
-            PrefixUnder::Modal(ModalOverlay::Menu(menu)) => render_menu(menu, frame),
-            PrefixUnder::Modal(ModalOverlay::Search(search)) => {
-                render_search(search, feeds, spinner, frame)
-            }
-            PrefixUnder::Browse => {
-                let area = overlays::prefix::area(frame_area, prefix.keymap);
-
-                frame.render_widget(Clear, area);
-                overlays::prefix::render(prefix.keymap, prefix.title, frame, area);
-            }
-        },
-        Overlay::Reactions(reactions) => {
-            let area = overlays::reactions::area(reactions, frame_area);
-
-            frame.render_widget(Clear, area);
-            overlays::reactions::render(reactions, frame, area);
-        }
-        Overlay::Labels(labels) => {
-            let area = overlays::labels::area(frame_area);
-
-            frame.render_widget(Clear, area);
-            overlays::labels::render(labels, spinner, frame, area);
-        }
-        Overlay::Workspaces(workspaces) => {
-            let area = overlays::workspaces::area(workspaces, frame_area);
-
-            frame.render_widget(Clear, area);
-            overlays::workspaces::render(workspaces, session, spinner, frame, area);
-        }
-        Overlay::Problems(view) => {
-            let area = overlays::problems::area(frame_area);
-
-            frame.render_widget(Clear, area);
-            overlays::problems::render(view, problems, now, frame, area);
-        }
-        Overlay::Image(view) => {
-            let area = Rect {
-                height: frame_area.height.saturating_sub(1),
-                ..frame_area
-            };
-
-            frame.render_widget(Clear, area);
-
-            return overlays::image::render(view, images, spinner, frame, area);
-        }
-        Overlay::Find(_) | Overlay::None => {}
+        Overlay::Picker(view) => Some(view),
+        Overlay::Confirm(view) => Some(view),
+        Overlay::Menu(view) => Some(view),
+        Overlay::Prefix(view) => Some(view),
+        Overlay::Input(view) => Some(view),
+        Overlay::Editor(view) => Some(view),
+        Overlay::Search(view) => Some(view),
+        Overlay::Reactions(view) => Some(view),
+        Overlay::Workspaces(view) => Some(view),
+        Overlay::Problems(view) => Some(view),
+        Overlay::Labels(view) => Some(view),
+        Overlay::Image(view) => Some(view),
+        Overlay::Find(_) | Overlay::None => None,
     }
-
-    None
 }
 
-fn render_picker(picker: &mut Picker, in_flight: bool, spinner: Spinner, frame: &mut Frame) {
-    let area = overlays::picker::area(frame.area());
-    frame.render_widget(ratatui::widgets::Clear, area);
-    overlays::picker::render(picker, in_flight, spinner, frame, area);
-}
-
-fn render_menu(menu: &mut Menu, frame: &mut Frame) {
-    let area = overlays::menu::area(frame.area());
-    frame.render_widget(ratatui::widgets::Clear, area);
-    overlays::menu::render(menu, frame, area);
-}
-
-fn render_search(search: &mut Search, feeds: &FeedStore, spinner: Spinner, frame: &mut Frame) {
-    let feed = feeds.get(&FeedKey::Search(search.query.clone()));
-    let results: &[IssueSummary] = feed.map_or(&[], |feed| feed.items());
-    let feed_data = overlays::search::SearchFeed {
-        results,
-        status: feed.map(Feed::status),
-        appending: feed.is_some_and(|feed| feed.appending()),
-    };
-
-    let area = overlays::search::area(frame.area());
-    frame.render_widget(ratatui::widgets::Clear, area);
-    overlays::search::render(search, feed_data, spinner, frame, area);
+fn overlay_view_mut(overlay: &mut Overlay) -> Option<&mut dyn OverlayView> {
+    match overlay {
+        Overlay::Picker(view) => Some(view),
+        Overlay::Confirm(view) => Some(view),
+        Overlay::Menu(view) => Some(view),
+        Overlay::Prefix(view) => Some(view),
+        Overlay::Input(view) => Some(view),
+        Overlay::Editor(view) => Some(view),
+        Overlay::Search(view) => Some(view),
+        Overlay::Reactions(view) => Some(view),
+        Overlay::Workspaces(view) => Some(view),
+        Overlay::Problems(view) => Some(view),
+        Overlay::Labels(view) => Some(view),
+        Overlay::Image(view) => Some(view),
+        Overlay::Find(_) | Overlay::None => None,
+    }
 }
 
 fn selected_issue<'w>(
@@ -540,7 +474,7 @@ fn render_footer(app: &App, frame: &mut Frame, area: Rect) {
 fn footer_state(app: &App) -> surfaces::footer::Footer {
     use surfaces::footer::{Footer, FooterLeft};
 
-    if let Some(find) = find_bar_state(app) {
+    if let Some(find) = search::find_bar(app) {
         return Footer::Find(find);
     }
 
@@ -607,78 +541,9 @@ fn rejection_text(app: &App) -> String {
     }
 }
 
-fn find_bar_state(app: &App) -> Option<surfaces::footer::FindBar> {
-    use surfaces::footer::FindBar;
-
-    match app.overlay() {
-        Overlay::Find(find) => Some(FindBar::Typing {
-            query: find.query.clone(),
-            total: app.focused_matches(&find.query).len(),
-        }),
-        Overlay::None => {
-            let query = app.ui.find_query.as_deref()?;
-            let matches = app.focused_matches(query);
-
-            if matches.is_empty() {
-                return Some(FindBar::NoMatches {
-                    query: query.to_string(),
-                });
-            }
-
-            let position = app
-                .focused_selection()
-                .and_then(|selected| matches.iter().position(|&index| index == selected))
-                .map(|index| index + 1)
-                .unwrap_or(0);
-
-            Some(FindBar::Matches {
-                query: query.to_string(),
-                position,
-                total: matches.len(),
-            })
-        }
-        _ => None,
-    }
-}
-
 fn footer_hint(app: &App) -> String {
-    match app.overlay() {
-        Overlay::Menu(_) => return action::MENU.hint_bar(action::MENU_HINTS),
-        Overlay::Confirm(_) => return action::CONFIRM.hint_bar(action::CONFIRM_HINTS),
-        Overlay::Picker(picker) if picker.searchable() => {
-            return action::PICKER.hint_bar(action::SEARCHABLE_PICKER_HINTS)
-        }
-        Overlay::Picker(_) | Overlay::Search(_) => {
-            return action::PICKER.hint_bar(action::PICKER_HINTS)
-        }
-        Overlay::Prefix(prefix) => return format!("{}   esc cancel", prefix.keymap.summary()),
-        Overlay::Input(_) => return action::INPUT.hint_bar(action::INPUT_HINTS),
-        Overlay::Editor(_) => return action::EDITOR.hint_bar(action::EDITOR_HINTS),
-        Overlay::Reactions(_) => return action::REACTIONS.hint_bar(action::REACTIONS_HINTS),
-        Overlay::Labels(_) => return action::LABELS.hint_bar(action::LABELS_HINTS),
-        Overlay::Workspaces(workspaces) => {
-            return match workspaces.removing() {
-                Some(_) => action::REMOVE.hint_bar(action::REMOVE_HINTS),
-                None => action::WORKSPACES.hint_bar(action::WORKSPACES_HINTS),
-            }
-        }
-        Overlay::Problems(view) => {
-            let fixable = view
-                .state
-                .selected()
-                .and_then(|index| app.ui.problems.get(index))
-                .is_some_and(|problem| problem.remedy() == Remedy::Workspaces);
-
-            let hints = if fixable {
-                action::PROBLEMS_FIX_HINTS
-            } else {
-                action::PROBLEMS_HINTS
-            };
-
-            return action::PROBLEMS.hint_bar(hints);
-        }
-        Overlay::Image(_) => return action::IMAGE.hint_bar(action::IMAGE_HINTS),
-        Overlay::Find(_) | Overlay::None => {}
+    if let Some(view) = overlay_view(app.overlay()) {
+        return view.hints(&OverlayData::new(app, app.overlay_in_flight()));
     }
 
     let specs = match app.focus() {

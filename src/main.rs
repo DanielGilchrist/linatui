@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
-
-use linear_tui::api::{self, fixture::FixtureClient, Client, Credential, IssueRef, LinearApi};
+use linear_tui::api::prelude::*;
+use linear_tui::api::{self, fixture::FixtureClient, Client, Credential, IssueRef};
 use linear_tui::store::StateDir;
 use linear_tui::tui::render::theme::ColourMode;
 use linear_tui::tui::run::Bootstrap;

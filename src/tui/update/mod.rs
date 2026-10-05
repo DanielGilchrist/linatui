@@ -1,4 +1,18 @@
+pub(crate) mod input;
+pub(crate) mod issue;
+pub(crate) mod message;
+pub(crate) mod nav;
+mod outcome;
+
+pub use crate::tui::feed::{initial_commands, restore_feeds};
+pub use message::apply;
+pub(crate) use outcome::{Outcome, Report, StatusEdit};
+
 use crossterm::event::KeyEvent;
+use input::{
+    apply_action, apply_confirm, apply_input, apply_menu, apply_outcome, apply_prefix,
+    resolve_browse,
+};
 
 use super::action::ConfirmInput;
 use super::app::App;
@@ -6,26 +20,12 @@ use super::event::Redraw;
 use super::focus::Reveal;
 use super::message::{ApiCommand, Commands, Effect, Effects, ImageCommand};
 use super::overlay::Overlay;
-use super::{accounts, problems};
+use super::{accounts, comments, feed, problems};
 use crate::api::Timestamp;
-
-mod feed;
-mod input;
-mod issue;
-mod message;
-mod nav;
-mod outcome;
-
-pub(crate) use outcome::{Outcome, StatusEdit};
-
-pub use feed::{initial_commands, restore_feeds};
-pub use message::apply;
-
-use input::{
-    apply_action, apply_confirm, apply_editor, apply_find, apply_image, apply_input, apply_labels,
-    apply_menu, apply_outcome, apply_picker, apply_prefix, apply_reactions, apply_search,
-    resolve_browse,
-};
+use crate::tui::images::apply_image;
+use crate::tui::issue_edit::{apply_labels, apply_picker};
+use crate::tui::reactions::apply_reactions;
+use crate::tui::search::{apply_find, apply_search};
 
 pub fn reconnect(app: &mut App) -> Effects {
     let loading_images = app.workspace.loading_images();
@@ -66,7 +66,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Commands {
         Overlay::Menu(menu) => apply_menu(menu, key),
         Overlay::Prefix(prefix) => apply_prefix(prefix, key),
         Overlay::Input(input) => apply_input(app, input, key),
-        Overlay::Editor(editor) => apply_editor(editor, key),
+        Overlay::Editor(editor) => comments::apply_editor(editor, key),
         Overlay::Search(search) => apply_search(app, search, key),
         Overlay::Find(find) => apply_find(app, find, key),
         Overlay::Reactions(reactions) => apply_reactions(app, reactions, key),
@@ -83,17 +83,6 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Commands {
     };
 
     apply_outcome(app, outcome)
-}
-
-pub fn after_render(app: &mut App) -> Commands {
-    let drawn = std::mem::take(&mut app.ui.drawn_images);
-
-    drawn
-        .into_iter()
-        .filter_map(|drawn| app.workspace.claim_encode(&drawn))
-        .map(|request| Effect::Image(ImageCommand::Encode(request)))
-        .collect::<Effects>()
-        .into()
 }
 
 pub fn tick(app: &mut App, now: Timestamp) -> Redraw {

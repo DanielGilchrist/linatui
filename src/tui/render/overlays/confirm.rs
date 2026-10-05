@@ -6,14 +6,16 @@ use ratatui::{
 };
 
 use super::super::theme;
-use crate::tui::layout;
 use crate::tui::overlay::Confirm;
+use crate::tui::render::image::DrawnImage;
+use crate::tui::render::{clear, OverlayData, OverlayView};
+use crate::tui::{action, layout};
 
-pub fn area(frame_area: Rect) -> Rect {
+fn area(frame_area: Rect) -> Rect {
     layout::centred_rect_fixed(frame_area, 50, 6)
 }
 
-pub fn render(confirm: &Confirm, frame: &mut Frame, area: Rect) {
+fn render(confirm: &Confirm, frame: &mut Frame, area: Rect) {
     let block = Block::bordered()
         .title("Confirm")
         .border_style(theme::accent());
@@ -28,4 +30,20 @@ pub fn render(confirm: &Confirm, frame: &mut Frame, area: Rect) {
         Paragraph::new(text).block(block).wrap(Wrap { trim: true }),
         area,
     );
+}
+
+impl OverlayView for Confirm {
+    fn hints(&self, data: &OverlayData) -> String {
+        let _ = data;
+
+        action::CONFIRM.hint_bar(action::CONFIRM_HINTS)
+    }
+
+    fn draw(&mut self, data: &OverlayData, frame: &mut Frame) -> Option<DrawnImage> {
+        let _ = data;
+        let area = clear(frame, area(frame.area()));
+        render(self, frame, area);
+
+        None
+    }
 }

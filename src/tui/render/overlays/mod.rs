@@ -1,12 +1,4 @@
 pub mod confirm;
-pub mod editor;
-pub mod image;
 pub mod input;
-pub mod labels;
 pub mod menu;
-pub mod picker;
 pub mod prefix;
-pub mod problems;
-pub mod reactions;
-pub mod search;
-pub mod workspaces;

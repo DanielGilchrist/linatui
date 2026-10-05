@@ -1,6 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use linear_tui::api::fixture::FixtureClient;
-use linear_tui::api::{Credential, ImageUrl, IssueRef, LinearApi, TeamId, Timestamp, ViewId};
+use linear_tui::api::prelude::*;
+use linear_tui::api::{Credential, ImageUrl, IssueRef, TeamId, Timestamp, ViewId};
 use linear_tui::api::{Label, LabelId, Rgb};
 use linear_tui::store::Account;
 use linear_tui::tui::app::{Activity, App};
@@ -49,7 +50,7 @@ fn settle(app: &mut App, width: u16, height: u16) -> TestResult<Settled> {
     let mut encodes = 0;
 
     for _ in 0..8 {
-        let requests = encode_requests(linear_tui::tui::update::after_render(app));
+        let requests = encode_requests(linear_tui::tui::images::after_render(app));
 
         if requests.is_empty() {
             return Ok(Settled { frame, encodes });
@@ -1285,7 +1286,7 @@ async fn a_pending_encode_is_requested_once_across_frames() -> TestResult {
     expand_images(&mut app);
 
     let requests =
-        |app: &mut App| encode_requests(linear_tui::tui::update::after_render(app)).len();
+        |app: &mut App| encode_requests(linear_tui::tui::images::after_render(app)).len();
 
     render_to_string(&mut app, 90, 24);
     assert_eq!(requests(&mut app), 1);
@@ -1319,7 +1320,7 @@ async fn a_failed_encode_shows_an_error_and_stops_asking() -> TestResult {
     expand_images(&mut app);
 
     render_to_string(&mut app, 90, 24);
-    let size = encode_requests(linear_tui::tui::update::after_render(&mut app))
+    let size = encode_requests(linear_tui::tui::images::after_render(&mut app))
         .first()
         .map(|job| job.request.size)
         .ok_or("an encode request")?;
@@ -1345,7 +1346,7 @@ async fn a_failed_encode_shows_an_error_and_stops_asking() -> TestResult {
         "a failed encode must not spin forever"
     );
     assert!(
-        linear_tui::tui::update::after_render(&mut app).is_empty(),
+        linear_tui::tui::images::after_render(&mut app).is_empty(),
         "a failed size is not retried every frame"
     );
 

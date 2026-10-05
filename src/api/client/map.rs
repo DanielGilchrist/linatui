@@ -7,7 +7,7 @@ use crate::api::queries::my_issues::{
     WorkflowStateFilter,
 };
 use crate::api::queries::notifications::Notification;
-use crate::api::queries::{actions, custom_views, issue, search, teams, users, viewer};
+use crate::api::queries::{custom_views, issue, search, team_options, teams, users, viewer};
 
 pub(super) fn build_cynic_filter(filter: &IssueFilter) -> my_issues::IssueFilter {
     let me = || NullableUserFilter {
@@ -248,8 +248,8 @@ impl From<teams::TeamNode> for Team {
     }
 }
 
-impl From<actions::User> for User {
-    fn from(user: actions::User) -> Self {
+impl From<team_options::User> for User {
+    fn from(user: team_options::User) -> Self {
         Self {
             id: user.id.into(),
             name: user.name,
@@ -284,8 +284,8 @@ impl From<viewer::User> for User {
     }
 }
 
-impl From<actions::WorkflowState> for StateOption {
-    fn from(state: actions::WorkflowState) -> Self {
+impl From<team_options::WorkflowState> for StateOption {
+    fn from(state: team_options::WorkflowState) -> Self {
         Self {
             id: state.id.into(),
             name: state.name,

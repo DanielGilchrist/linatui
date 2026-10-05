@@ -2,16 +2,13 @@ use ratatui::widgets::ListState;
 
 use super::accounts::SessionState;
 use super::cache::{CacheStatus, Remote};
-use super::feed::{FeedKey, FeedRequest, FeedStore};
+use super::comments::Editor;
 use super::focus::{
     navigate_list, scrolled, select_edge, Cursor, DetailFocus, DetailView, Direction, Edge, Focus,
     LeftPanel, Nav, Origin, Scroll, PANELS,
 };
 use super::message::{Commands, RuntimeCommand};
-use super::overlay::{
-    AssignOptions, Confirm, Editor, Find, Input, Labels, Menu, Overlay, Picker, PickerKind, Prefix,
-    Search, SearchPhase,
-};
+use super::overlay::{Confirm, Input, Menu, Overlay, Prefix};
 use super::problems::{Problems, ProblemsView};
 use super::render::image::DrawnImage;
 use super::saved_views::ViewSurface;
@@ -23,6 +20,9 @@ use crate::api::{
     IssueDetail, IssueId, IssueRef, IssueSummary, NotificationItem, Page, TeamId, Timestamp,
 };
 use crate::store::PersistedCache;
+use crate::tui::feed::{FeedKey, FeedRequest, FeedStore};
+use crate::tui::issue_edit::{AssignOptions, Labels, Picker, PickerKind, SearchPhase};
+use crate::tui::search::{Find, Search};
 
 pub const SCROLL_STEP: usize = 2;
 pub const RECENT_CAP: usize = 50;

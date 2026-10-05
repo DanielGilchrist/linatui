@@ -1,26 +1,27 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use linear_tui::api::fixture::FixtureClient;
+use linear_tui::api::prelude::*;
 use linear_tui::api::{
     CommentId, Cursor, IssueId, IssueRef, IssueSummary, Label, LabelId, Page, Reaction, ReactionId,
     ReactionTarget, Rgb, StateId, Team, TeamId, Timestamp, UserId, ViewId,
 };
-use linear_tui::api::{
-    Credential, ImageFetchError, ImageUrl, IssueUpdate, LinearApi, OAuthToken, Priority,
-};
+use linear_tui::api::{Credential, ImageFetchError, ImageUrl, IssueUpdate, OAuthToken, Priority};
 use linear_tui::store::Account;
 use linear_tui::tui::accounts::{
     AccountOrigin, AuthState, CheckOutcome, WorkspaceRow, CHECK_TTL_SECS,
 };
 use linear_tui::tui::app::{Activity, App, RECENT_CAP};
 use linear_tui::tui::cache::{CacheStatus, Remote};
+use linear_tui::tui::comments::Compose;
 use linear_tui::tui::event::Redraw;
 use linear_tui::tui::feed::{Feed, FeedKey, FeedRequest};
 use linear_tui::tui::focus::{DetailFocus, DetailView, Focus, LeftPanel, Origin, Reveal, Scroll};
+use linear_tui::tui::issue_edit::PickerKind;
 use linear_tui::tui::message::{
     ApiCommand, Commands, Effect, Effects, FailureTarget, ImageCommand, ImageFailure, Message,
     PlatformCommand, RequestError, RuntimeCommand, StoreCommand,
 };
-use linear_tui::tui::overlay::{Compose, InputPurpose, Overlay, PickerKind};
+use linear_tui::tui::overlay::{InputPurpose, Overlay};
 use linear_tui::tui::problems::Remedy;
 use linear_tui::tui::render_to_string;
 use linear_tui::tui::status::Status;

@@ -4,17 +4,18 @@ use ratatui::{
     Frame,
 };
 
-use super::super::format;
-use super::super::theme;
 use super::super::widgets::cursor_line;
-use crate::tui::layout;
+use super::super::{format, theme};
 use crate::tui::overlay::Input;
+use crate::tui::render::image::DrawnImage;
+use crate::tui::render::{clear, OverlayData, OverlayView};
+use crate::tui::{action, layout};
 
-pub fn area(frame_area: Rect) -> Rect {
+fn area(frame_area: Rect) -> Rect {
     layout::centred_rect_fixed(frame_area, 60, 3)
 }
 
-pub fn render(input: &Input, frame: &mut Frame, area: Rect) {
+fn render(input: &Input, frame: &mut Frame, area: Rect) {
     let block = Block::bordered()
         .title(input.prompt)
         .border_style(theme::accent());
@@ -28,4 +29,20 @@ pub fn render(input: &Input, frame: &mut Frame, area: Rect) {
         .scroll((0, scroll_x));
 
     frame.render_widget(paragraph, area);
+}
+
+impl OverlayView for Input {
+    fn hints(&self, data: &OverlayData) -> String {
+        let _ = data;
+
+        action::INPUT.hint_bar(action::INPUT_HINTS)
+    }
+
+    fn draw(&mut self, data: &OverlayData, frame: &mut Frame) -> Option<DrawnImage> {
+        let _ = data;
+        let area = clear(frame, area(frame.area()));
+        render(self, frame, area);
+
+        None
+    }
 }

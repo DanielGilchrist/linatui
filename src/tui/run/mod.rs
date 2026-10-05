@@ -1,3 +1,4 @@
+mod api;
 mod session;
 
 use std::sync::Arc;
@@ -8,6 +9,10 @@ use crossterm::event::{Event as CrosstermEvent, EventStream, KeyEventKind};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures::StreamExt;
 use ratatui::{backend::CrosstermBackend, Terminal};
+use session::{
+    add_account, begin_login, dispatch_check, forget_account, reconnect, refresh_token,
+    startup_connection, switch_workspace,
+};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::Semaphore;
 
@@ -16,18 +21,13 @@ use crate::store::StateDir;
 use crate::tui::accounts::{self, AccountOrigin};
 use crate::tui::app::App;
 use crate::tui::event::{Event, Generation, Lane, Redraw};
-use crate::tui::feed::FeedKey;
 use crate::tui::message::{
     ApiCommand, Commands, Effect, EncodeImage, FailureTarget, ImageCommand, ImageFailure, Message,
     PlatformCommand, RequestError, RuntimeCommand, StoreCommand,
 };
 use crate::tui::platform::Platform;
 use crate::tui::render::image::EncodeFailure;
-use crate::tui::{render, update};
-use session::{
-    add_account, begin_login, dispatch_check, forget_account, reconnect, refresh_token,
-    startup_connection, switch_workspace,
-};
+use crate::tui::{images, render, update};
 
 const IMAGE_FETCHES: usize = 2;
 const IMAGE_ENCODES: usize = 2;
@@ -135,7 +135,7 @@ pub async fn run(
     }
 
     draw(terminal, app)?;
-    let encodes = update::after_render(app);
+    let encodes = images::after_render(app);
     run_commands(&mut rt, app, encodes);
 
     loop {
@@ -170,7 +170,7 @@ pub async fn run(
         }
 
         draw(terminal, app)?;
-        let encodes = update::after_render(app);
+        let encodes = images::after_render(app);
         run_commands(&mut rt, app, encodes);
     }
 
@@ -278,128 +278,10 @@ fn ephemeral_failure(error: String) -> Message {
 fn dispatch_api(conn: &Connection, lane: Lane, tx: &Tx, command: ApiCommand) {
     let api = Arc::clone(&conn.api);
     let tx = tx.clone();
-    let on_failure = command.failure_target();
 
     tokio::spawn(async move {
-        let message: Option<Message> = match command {
-            ApiCommand::LoadSession => Some(match api.session().await {
-                Ok(session) => Message::SessionLoaded(session),
-                Err(error) => failed(on_failure, &error),
-            }),
-            ApiCommand::LoadFeed { key, request } => {
-                let after = request.cursor().cloned();
-                let result = match &key {
-                    FeedKey::Issues(filter) => api.issues(filter, after.as_ref()).await,
-                    FeedKey::View(id) => api.custom_view_issues(id, after.as_ref()).await,
-                    FeedKey::Search(term) => api.search_issues(term, after.as_ref()).await,
-                };
-
-                Some(match result {
-                    Ok(page) => Message::FeedLoaded { key, request, page },
-                    Err(error) => failed(on_failure, &error),
-                })
-            }
-            ApiCommand::LoadInboxFeed { request } => {
-                let after = request.cursor().cloned();
-
-                Some(match api.notifications(after.as_ref()).await {
-                    Ok(page) => Message::InboxLoaded { request, page },
-                    Err(error) => failed(on_failure, &error),
-                })
-            }
-            ApiCommand::LoadCustomViews => Some(match api.custom_views().await {
-                Ok(views) => Message::CustomViewsLoaded(views),
-                Err(error) => failed(on_failure, &error),
-            }),
-            ApiCommand::LoadTeams => Some(match api.teams().await {
-                Ok(teams) => Message::TeamsLoaded { teams },
-                Err(error) => failed(on_failure, &error),
-            }),
-            ApiCommand::LoadDetail { target, reveal } => {
-                Some(match api.issue_detail(&target).await {
-                    Ok(Some(detail)) => Message::DetailLoaded {
-                        detail: Box::new(detail),
-                        reveal,
-                    },
-                    Ok(None) => Message::Failed {
-                        target: on_failure,
-                        error: RequestError::Other(format!("Issue {target} not found").into()),
-                    },
-                    Err(error) => failed(on_failure, &error),
-                })
-            }
-            ApiCommand::LoadStates { team_id } => Some(match api.workflow_states(&team_id).await {
-                Ok(states) => Message::StatesLoaded { team_id, states },
-                Err(error) => failed(on_failure, &error),
-            }),
-            ApiCommand::SearchUsers { query } => Some(match api.search_users(&query).await {
-                Ok(users) => Message::UsersFound { query, users },
-                Err(error) => failed(on_failure, &error),
-            }),
-            ApiCommand::SearchLabels { query } => Some(match api.search_labels(&query).await {
-                Ok(labels) => Message::LabelsFound { query, labels },
-                Err(error) => failed(on_failure, &error),
-            }),
-            ApiCommand::LoadMembers { team_id } => Some(match api.team_members(&team_id).await {
-                Ok(members) => Message::MembersLoaded { team_id, members },
-                Err(error) => failed(on_failure, &error),
-            }),
-            ApiCommand::UpdateIssue { id, update } => {
-                Some(match api.update_issue(&id, update).await {
-                    Ok(()) => Message::IssueUpdated { id },
-                    Err(error) => failed(on_failure, &error),
-                })
-            }
-            ApiCommand::CreateComment {
-                issue_id,
-                body,
-                parent_id,
-                ..
-            } => Some(
-                match api
-                    .create_comment(&issue_id, &body, parent_id.as_ref())
-                    .await
-                {
-                    Ok(()) => Message::CommentPosted { id: issue_id },
-                    Err(error) => failed(on_failure, &error),
-                },
-            ),
-            ApiCommand::UpdateComment {
-                issue_id,
-                comment_id,
-                body,
-                ..
-            } => Some(match api.update_comment(&comment_id, &body).await {
-                Ok(()) => Message::CommentEdited { id: issue_id },
-                Err(error) => failed(on_failure, &error),
-            }),
-            ApiCommand::DeleteComment {
-                issue_id,
-                comment_id,
-            } => Some(match api.delete_comment(&comment_id).await {
-                Ok(()) => Message::CommentDeleted { id: issue_id },
-                Err(error) => failed(on_failure, &error),
-            }),
-            ApiCommand::CreateReaction {
-                issue_id,
-                target,
-                emoji,
-            } => Some(match api.create_reaction(&target, &emoji).await {
-                Ok(()) => Message::ReactionToggled { id: issue_id },
-                Err(error) => failed(on_failure, &error),
-            }),
-            ApiCommand::DeleteReaction {
-                issue_id,
-                reaction_id,
-            } => Some(match api.delete_reaction(&reaction_id).await {
-                Ok(()) => Message::ReactionToggled { id: issue_id },
-                Err(error) => failed(on_failure, &error),
-            }),
-        };
-
-        if let Some(message) = message {
-            let _ = tx.send((lane, message));
-        }
+        let message = api::execute(api.as_ref(), command).await;
+        let _ = tx.send((lane, message));
     });
 }
 
@@ -549,7 +431,7 @@ mod tests {
     use crate::api::Page;
     use crate::store::Account;
     use crate::tui::accounts::CheckOutcome;
-    use crate::tui::feed::Feed;
+    use crate::tui::feed::{Feed, FeedKey};
     use tempfile::TempDir;
 
     type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;

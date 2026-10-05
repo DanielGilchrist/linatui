@@ -1,25 +1,18 @@
-mod editor;
-mod image;
 mod input;
-mod labels;
 mod menu;
-mod picker;
-mod reactions;
-mod search;
 
-pub use editor::*;
-pub use image::*;
 pub use input::*;
-pub use labels::*;
 pub use menu::*;
-pub use picker::*;
-pub use reactions::*;
-pub use search::*;
 
 use super::accounts::Workspaces;
 use super::action::{self, Action};
+use super::comments::Editor;
+use super::images::ImageView;
+use super::issue_edit::{Labels, Picker};
 use super::message::Effect;
 use super::problems::ProblemsView;
+use super::reactions::Reactions;
+use super::search::{Find, Search};
 
 pub struct Confirm {
     pub message: String,
@@ -61,11 +54,6 @@ impl ModalOverlay {
             ModalOverlay::Picker(picker) => Overlay::Picker(picker),
         }
     }
-}
-
-pub struct Find {
-    pub query: String,
-    pub origin: Option<usize>,
 }
 
 #[derive(Default)]
