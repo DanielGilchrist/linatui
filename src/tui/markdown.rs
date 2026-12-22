@@ -440,7 +440,7 @@ impl Writer {
 
         self.lines.push(Line::from(vec![
             Span::styled(
-                format!("🖼 {label}"),
+                format!("▣ {label}"),
                 dim_style(self.base).add_modifier(Modifier::ITALIC),
             ),
             Span::styled(hint, dim_style(self.base)),
@@ -683,7 +683,7 @@ mod tests {
                 .iter()
                 .map(|span| span.content.as_ref())
                 .collect::<String>(),
-            "🖼 a diagram"
+            "▣ a diagram"
         );
         assert_eq!(
             rendered.images,
@@ -717,7 +717,7 @@ mod tests {
                 .iter()
                 .map(|span| span.content.as_ref())
                 .collect::<String>(),
-            "🖼 shot"
+            "▣ shot"
         );
 
         Ok(())
@@ -742,8 +742,8 @@ mod tests {
             Style::default(),
         );
 
-        assert_eq!(text(&external)?, "🖼 pixel  from tracker.example");
-        assert_eq!(text(&upload)?, "🖼 shot");
+        assert_eq!(text(&external)?, "▣ pixel  from tracker.example");
+        assert_eq!(text(&upload)?, "▣ shot");
 
         Ok(())
     }
@@ -762,7 +762,7 @@ mod tests {
                 .iter()
                 .map(|span| span.content.as_ref())
                 .collect::<String>(),
-            "🖼 shot  unsupported link"
+            "▣ shot  unsupported link"
         );
 
         Ok(())

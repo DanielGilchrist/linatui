@@ -12,7 +12,7 @@ expression: "render_to_string(&mut app, 90, 24)"
 │ ▲ ○ DAN-13   Introduce a maple-bac…││                                                  │
 │Backlog 2                           ││ Before the shot                                  │
 │ ▲ ◌ DAN2-5   Settle the pineapple-…││                                                  │
-│   ◌ DAN-15   Coffee pairing bundle…││ 🖼 oven trace                                     │
+│   ◌ DAN-15   Coffee pairing bundle…││ ▣ oven trace                                     │
 │                                    ││                                                  │
 │                                    ││ After the shot                                   │
 │                                    ││                                                  │

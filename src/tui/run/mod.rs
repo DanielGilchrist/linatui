@@ -1,4 +1,5 @@
 mod api;
+mod screen;
 mod session;
 
 use std::sync::Arc;
@@ -8,9 +9,9 @@ use anyhow::{anyhow, Result};
 use crossterm::event::{
     DisableFocusChange, EnableFocusChange, Event as CrosstermEvent, EventStream, KeyEventKind,
 };
-use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen};
+use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
-use ratatui::{backend::CrosstermBackend, Terminal};
+use screen::Screen;
 use session::{
     add_account, begin_login, dispatch_check, forget_account, persist_accounts, reconnect,
     refresh_token, startup_connection, switch_workspace,
@@ -30,7 +31,7 @@ use crate::tui::message::{
 use crate::tui::panels::update as panels;
 use crate::tui::platform::Platform;
 use crate::tui::render::image::EncodeFailure;
-use crate::tui::{images, render, update};
+use crate::tui::{images, update};
 
 const IMAGE_FETCHES: usize = 2;
 const IMAGE_ENCODES: usize = 2;
@@ -98,22 +99,14 @@ impl Runtime {
     }
 }
 
-fn draw(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>, app: &mut App) -> Result<()> {
-    crossterm::queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
-    terminal.draw(|frame| render::render(app, frame))?;
-    crossterm::execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
-
-    Ok(())
-}
-
 pub async fn run(
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     app: &mut App,
     bootstrap: Bootstrap,
     make_client: ClientFactory,
     state: StateDir,
 ) -> Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel::<(Lane, Message)>();
+    let mut screen = Screen::stdout()?;
     let platform = Platform::host();
 
     let loaded = crate::store::load_accounts(&state);
@@ -162,9 +155,9 @@ pub async fn run(
         }
     }
 
-    crossterm::execute!(terminal.backend_mut(), EnableFocusChange)?;
-    let outcome = watch(terminal, app, &mut rt, &mut rx).await;
-    let _ = crossterm::execute!(terminal.backend_mut(), DisableFocusChange);
+    crossterm::execute!(screen.writer(), EnableFocusChange)?;
+    let outcome = watch(&mut screen, app, &mut rt, &mut rx).await;
+    let _ = crossterm::execute!(screen.writer(), DisableFocusChange);
 
     let saved = save_memory(app, &mut rt).map_err(|error| anyhow!(error));
 
@@ -175,7 +168,7 @@ pub async fn run(
 }
 
 async fn watch(
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    screen: &mut Screen,
     app: &mut App,
     rt: &mut Runtime,
     rx: &mut UnboundedReceiver<(Lane, Message)>,
@@ -184,7 +177,7 @@ async fn watch(
     let mut ticker = tokio::time::interval(Duration::from_millis(120));
 
     app.follow_selection();
-    draw(terminal, app)?;
+    screen.draw(app)?;
     let encodes = images::after_render(app);
     run_commands(rt, app, encodes);
 
@@ -219,7 +212,7 @@ async fn watch(
 
         if let Commands::Runtime(RuntimeCommand::EditSetup) = commands {
             drop(events);
-            edit_setup(terminal, app, rt)?;
+            edit_setup(screen, app, rt)?;
             events = EventStream::new();
         } else {
             run_commands(rt, app, commands);
@@ -229,7 +222,7 @@ async fn watch(
             break;
         }
 
-        draw(terminal, app)?;
+        screen.draw(app)?;
         let encodes = images::after_render(app);
         run_commands(rt, app, encodes);
     }
@@ -279,11 +272,7 @@ fn save_due_memory(app: &mut App, rt: &mut Runtime) {
     }
 }
 
-fn edit_setup(
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-    app: &mut App,
-    rt: &mut Runtime,
-) -> Result<()> {
+fn edit_setup(screen: &mut Screen, app: &mut App, rt: &mut Runtime) -> Result<()> {
     let Some(conn) = &mut rt.conn else {
         settle_disconnected_store(rt);
         return Ok(());
@@ -297,17 +286,12 @@ fn edit_setup(
         }
     }
 
-    crossterm::execute!(terminal.backend_mut(), DisableFocusChange)?;
+    crossterm::execute!(screen.writer(), DisableFocusChange)?;
     ratatui::restore();
     let edited = rt.platform.edit(file.path());
     crossterm::terminal::enable_raw_mode()?;
-    crossterm::execute!(
-        terminal.backend_mut(),
-        EnterAlternateScreen,
-        EnableFocusChange
-    )?;
-    let area = terminal.size()?.into();
-    terminal.resize(area)?;
+    crossterm::execute!(screen.writer(), EnterAlternateScreen, EnableFocusChange)?;
+    screen.redraw_everything()?;
 
     if let Err(error) = edited {
         let _ = rt

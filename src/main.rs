@@ -101,16 +101,9 @@ async fn run_tui(bootstrap: Bootstrap) -> Result<()> {
     let path = host_state_dir().ok_or_else(|| anyhow!("Could not resolve a state directory"))?;
     migrate_legacy_state_dir(&path);
 
-    let mut terminal = ratatui::init();
+    drop(ratatui::init());
     let mut app = App::new();
-    let result = tui::run(
-        &mut terminal,
-        &mut app,
-        bootstrap,
-        make_client,
-        StateDir::at(path),
-    )
-    .await;
+    let result = tui::run(&mut app, bootstrap, make_client, StateDir::at(path)).await;
 
     ratatui::restore();
     result
