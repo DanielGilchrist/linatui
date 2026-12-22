@@ -2,7 +2,7 @@
 source: tests/render.rs
 expression: "render_to_string(&mut app, 110, 40)"
 ---
-╭1 Assigned │ My cycle───────────────╮╭m DAN2-7 │ enter Conversation 4───────────────────────────────────────╮
+╭1 Assigned │ My cycle───────────────╮╭enter DAN2-7 │ m Conversation 4───────────────────────────────────────╮
 │In Progress 3                       ││ ┃ dan  11h ago                                                       │
 │●‼ ◐ DAN2-7   Wood-fired oven runs …││ ┃ Swapped the thermocouple this morning. Readings so far:            │
 │●‼ ◐ DAN-10   Sprinkle dispenser ja…││ ┃                                                                    │
@@ -41,4 +41,4 @@ expression: "render_to_string(&mut app, 110, 40)"
 │● DAN-10    danniiee assigned …   1d││                                                                      │
 │  DAN2-5    danniiee status ch…   2d││                                                                      │
 ╰──────────────────────────────1 of 3╯╰──────────────────────────────────────────────────────────────────────╯
- enter read   u done, next unread   space queue   m ticket   e edit status, priority…               ? all keys
+ enter read   u done, next unread   space queue   m conversation   e edit status, priority…         ? all keys

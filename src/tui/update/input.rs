@@ -10,7 +10,7 @@ use crate::tui::action::{self, Action, Answer, ConfirmInput, Guide, InputInput};
 use crate::tui::app::App;
 use crate::tui::comments;
 use crate::tui::feed::reload;
-use crate::tui::focus::{select_edge, Direction, Edge};
+use crate::tui::focus::{select_edge, Direction, Edge, Face};
 use crate::tui::images::{open_image_view, toggle_images};
 use crate::tui::issue_edit::{
     open_assign_picker, open_labels, open_priority_picker, open_status_picker, AssignOptions,
@@ -266,7 +266,7 @@ fn perform(app: &mut App, action: Action) -> Effects {
         Action::JumpToPanel(index) => panels::jump_panel(app, index),
         Action::NextTab => panels::cycle_tab(app, Direction::Next),
         Action::PrevTab => panels::cycle_tab(app, Direction::Prev),
-        Action::EnterMain => enter(app, app.front()),
+        Action::EnterMain => enter(app, Face::Ticket),
         Action::SwapFace => swap_face(app),
         Action::Back => back(app),
         Action::ScrollMainDown => {

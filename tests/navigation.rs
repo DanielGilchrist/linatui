@@ -121,7 +121,21 @@ async fn the_main_panel_follows_the_list_and_the_panel() {
 
     driver.press("3").await;
     assert_eq!(driver.selected(), Some("DAN2-7"));
-    assert_eq!(driver.app.front(), Face::Conversation);
+    assert_eq!(driver.app.facing(), Face::Conversation);
+}
+
+#[tokio::test]
+async fn enter_reads_the_ticket_and_m_the_conversation_from_every_panel() {
+    for panel in ["1", "3"] {
+        for (key, face) in [("\n", Face::Ticket), ("m", Face::Conversation)] {
+            let mut driver = Driver::start().await;
+            driver.press(panel).await;
+            assert!(driver.frame().contains("enter DAN2-7 │ m Conversation"));
+
+            driver.press(key).await;
+            assert_eq!(driver.app.focus(), Focus::Main(face), "{panel} {key:?}");
+        }
+    }
 }
 
 #[tokio::test]

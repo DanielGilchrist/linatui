@@ -1086,7 +1086,7 @@ async fn inbox_leads_with_the_comment_that_notified_you() -> TestResult {
 #[tokio::test]
 async fn the_way_back_is_written_on_the_panel() -> TestResult {
     let client = FixtureClient::sample();
-    let mut app = app_after(&client, "3\nm").await?;
+    let mut app = app_after(&client, "3\n").await?;
     insta::assert_snapshot!(render_to_string(&mut app, 90, 30));
 
     Ok(())

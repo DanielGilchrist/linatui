@@ -40,7 +40,7 @@ pub(crate) fn enter(app: &mut App, face: Face) -> Effects {
 }
 
 pub(crate) fn swap_face(app: &mut App) -> Effects {
-    enter(app, app.facing().other())
+    enter(app, app.swapped())
 }
 
 pub(crate) fn back(app: &mut App) -> Effects {

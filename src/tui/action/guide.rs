@@ -336,7 +336,7 @@ impl<'a> Guide<'a> {
             prominent(reorder),
             self.entry(Action::ClearRecent, "clear all"),
             prominent(self.entry(Action::ToggleQueued, self.queue_label())),
-            prominent(self.entry(Action::SwapFace, other_face(app.front()))),
+            prominent(self.entry(Action::SwapFace, other_face(Face::Ticket))),
             prominent(self.entry(Action::Edit, "edit status, priority…")),
             self.entry(Action::Comment, "comment"),
             self.entry(Action::OpenInBrowser, "open in browser"),

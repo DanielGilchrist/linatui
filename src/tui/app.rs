@@ -475,7 +475,7 @@ impl App {
         listing(&self.workspace, self.here())
     }
 
-    pub fn front(&self) -> Face {
+    fn preview(&self) -> Face {
         match self.here().show {
             Source::Inbox => Face::Conversation,
             _ => Face::Ticket,
@@ -484,8 +484,15 @@ impl App {
 
     pub fn facing(&self) -> Face {
         match self.focus() {
-            Focus::List => self.front(),
+            Focus::List => self.preview(),
             Focus::Main(face) => face,
+        }
+    }
+
+    pub fn swapped(&self) -> Face {
+        match self.focus() {
+            Focus::List => Face::Conversation,
+            Focus::Main(face) => face.other(),
         }
     }
 

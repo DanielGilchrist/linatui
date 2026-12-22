@@ -193,7 +193,7 @@ fn pane_title(
         let way_in = match app.focus() {
             _ if !reachable => None,
             Focus::Main(open) if open == name => None,
-            Focus::List if name == app.front() => Action::EnterMain.keys(app.focus()),
+            Focus::List if name == Face::Ticket => Action::EnterMain.keys(app.focus()),
             Focus::Main(_) | Focus::List => Action::SwapFace.keys(app.focus()),
         };
         let style = if app.focus() == Focus::Main(name) {
