@@ -1,0 +1,30 @@
+---
+source: tests/render.rs
+expression: "render_to_string(&mut app, 110, 26)"
+---
+╭1 Assigned │ My cycle───────────────╮╭enter DAN-10 │ m Conversation 0───────────────────────────────────────╮
+│In Progress 3                       ││ Sprinkle dispenser jams during the morning rush                      │
+│●‼ ◐ DAN2-7   Wood-fired oven runs …││ ◐ In Progress · ‼ Urgent · you · updated 1d ago   production         │
+│●‼ ◐ DAN-10   Sprinkle dispenser ja…││                                                                      │
+│ ▲ ◐ DAN2-2   Delivery driver GPS p…││ Failed to load  ·  r to retry                                        │
+│Todo 2                              ││                                                                      │
+│ ‼ ○ DAN2-3   Add gluten-free base …││                                                                      │
+│ ▲ ○ DAN-13   Introduce a maple-bac…││                                                                      │
+│Backlog 2                           ││                                                                      │
+│ ▲ ◌ DAN2-5   Settle the pineapple-…││                                                                      │
+│   ◌ DAN-15   Coffee pairing bundle…││                                                                      │
+│                                    ││                                                                      │
+│                                    ││                                                                      │
+│                                    ││                                                                      │
+│                                    ││                                                                      │
+│                                    ││                                                                      │
+╰──────────────────────────────2 of 7╯│                                                                      │
+╭2 Queue─────────────────────────────╮│                                                                      │
+│●‼ ◐ DAN-10   Sprinkle dispenser ja…││                                                                      │
+╰──────────────────────────────1 of 1╯│                                                                      │
+╭3 Inbox +2──────────────────────────╮│                                                                      │
+│● DAN2-7    danniiee replied     10h││                                                                      │
+│● DAN-10    danniiee assigned …   1d││                                                                      │
+│  DAN2-5    danniiee status ch…   2d││                                                                      │
+╰──────────────────────────────1 of 3╯╰──────────────────────────────────────────────────────────────────────╯
+ ✗ Issue i2 not found  ! details                                                              ✗ 1   ? all keys

@@ -1,0 +1,24 @@
+---
+source: tests/render.rs
+expression: "render_to_string(&mut app, 60, 20)"
+---
+╭DAN2-7 │ m Conversation 4─────────────────────────────────╮
+│ Wood-fired oven runs 40°C too hot on Friday nights       │
+│ ◐ In Progress · ‼ Urgent · you · updated 2h ago   oven   │
+│                                                          │
+│ ┃ dan 2h ago  Still climbing. Confirmed the flue da…  m  │
+│                                                          │
+│ Symptoms                                                 │
+│                                                          │
+│ During the Friday rush the stone oven creeps past 480°C  │
+│ and bases scorch before the cheese melts.                │
+│                                                          │
+│ • Expected: steady 430°C                                 │
+│ • Actual: 470-480°C                                      │
+│ • Suspect the flue damper is sticking open               │
+│                                                          │
+│ Checklist                                                │
+│                                                          │
+│ [x] Swap the thermocouple                                │
+╰esc back to Assigned────────────────────────────13 more j↓╯
+ esc back to Assigned   j k scroll                ? all keys

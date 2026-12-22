@@ -1,0 +1,44 @@
+---
+source: tests/render.rs
+expression: "render_to_string(&mut app, 160, 40)"
+---
+╭1 [ Assigned │ My cycle ]──────────────────────────╮╭enter DAN2-7 │ m Conversation 4──────────────────────────────────────────────────────────────────────────╮
+│In Progress 3                                      ││ Wood-fired oven runs 40°C too hot on Friday nights                                                      │
+│●‼ ◐ DAN2-7   Wood-fired oven runs 40°C too hot on…││ ◐ In Progress · ‼ Urgent · you · updated 2h ago   oven                                                  │
+│●‼ ◐ DAN-10   Sprinkle dispenser jams during the m…││                                                                                                         │
+│ ▲ ◐ DAN2-2   Delivery driver GPS points to the ol…││ ┃ dan 2h ago  Still climbing. Confirmed the flue damper is sticking open.  m                            │
+│Todo 2                                             ││                                                                                                         │
+│ ‼ ○ DAN2-3   Add gluten-free base option to the o…││ Symptoms                                                                                                │
+│ ▲ ○ DAN-13   Introduce a maple-bacon donut for th…││                                                                                                         │
+│Backlog 2                                          ││ During the Friday rush the stone oven creeps past 480°C and bases scorch before the cheese melts.       │
+│ ▲ ◌ DAN2-5   Settle the pineapple-on-pizza debate…││                                                                                                         │
+│   ◌ DAN-15   Coffee pairing bundle for donut boxes││ • Expected: steady 430°C                                                                                │
+│                                                   ││ • Actual: 470-480°C                                                                                     │
+│                                                   ││ • Suspect the flue damper is sticking open                                                              │
+│                                                   ││                                                                                                         │
+│                                                   ││ Checklist                                                                                               │
+│                                                   ││                                                                                                         │
+│                                                   ││ [x] Swap the thermocouple                                                                               │
+│                                                   ││ [ ] Inspect the flue damper                                                                             │
+│                                                   ││ [ ] Recalibrate the PID loop                                                                            │
+│                                                   ││                                                                                                         │
+│                                                   ││ ▌ Damper was replaced 6 months ago, should still be under warranty.                                     │
+│                                                   ││                                                                                                         │
+│                                                   ││ See the vendor runbook for the reset steps:                                                             │
+│                                                   ││                                                                                                         │
+│                                                   ││ ▏ sudo oven-ctl --reset-pid                                                                             │
+│                                                   ││ ▏ oven-ctl --set-target 430                                                                             │
+│                                                   ││                                                                                                         │
+│                                                   ││ 👀  1  🚀  1                                                                                              │
+│                                                   ││                                                                                                         │
+│                                                   ││                                                                                                         │
+╰─────────────────────────────────────────────1 of 7╯│                                                                                                         │
+╭2 Queue────────────────────────────────────────────╮│                                                                                                         │
+│space on any ticket puts it here                   ││                                                                                                         │
+╰───────────────────────────────────────────────────╯│                                                                                                         │
+╭3 Inbox +2─────────────────────────────────────────╮│                                                                                                         │
+│● DAN2-7    danniiee replied New comment on D…  10h││                                                                                                         │
+│● DAN-10    danniiee assign… You were assigne…   1d││                                                                                                         │
+│  DAN2-5    danniiee status… DAN2-5 moved to …   2d││                                                                                                         │
+╰─────────────────────────────────────────────1 of 3╯╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ enter read   space queue   m conversation   e edit status, priority…                                                                                 ? all keys

@@ -13,13 +13,17 @@ pub enum StateType {
 }
 
 impl StateType {
+    pub fn is_closed(self) -> bool {
+        matches!(self, StateType::Completed | StateType::Cancelled)
+    }
+
     pub fn from_api(raw: &str) -> Self {
         match raw {
             "triage" => StateType::Triage,
             "unstarted" => StateType::Unstarted,
             "started" => StateType::Started,
             "completed" => StateType::Completed,
-            "canceled" | "cancelled" => StateType::Cancelled,
+            "canceled" | "cancelled" | "duplicate" => StateType::Cancelled,
             _ => StateType::Backlog,
         }
     }
@@ -36,7 +40,7 @@ impl StateType {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "u8", into = "u8")]
 pub enum Priority {
     #[default]
@@ -48,6 +52,16 @@ pub enum Priority {
 }
 
 impl Priority {
+    pub fn rank(self) -> u8 {
+        match self {
+            Priority::Urgent => 0,
+            Priority::High => 1,
+            Priority::Medium => 2,
+            Priority::Low => 3,
+            Priority::None => 4,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Priority::None => "No priority",
@@ -190,6 +204,17 @@ impl Timestamp {
         match self.age(now) {
             Age::JustNow => "just now".into(),
             Age::Relative(text) | Age::Date(text) => text,
+        }
+    }
+
+    pub fn age_compact(self, now: Timestamp) -> String {
+        let days = now.seconds_since(self) / (24 * 60 * 60);
+
+        match self.age(now) {
+            Age::JustNow => "now".into(),
+            Age::Relative(text) => text,
+            Age::Date(_) if days < 365 => format!("{}w", days / 7),
+            Age::Date(_) => format!("{}y", days / 365),
         }
     }
 

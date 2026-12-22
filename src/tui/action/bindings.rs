@@ -1,10 +1,10 @@
 use crossterm::event::KeyCode;
 use KeyCode::{BackTab, Backspace, Char, Down, Enter, Esc, Left, PageDown, PageUp, Right, Tab, Up};
 
-use super::keymap::{Binding, Keymap};
-use super::keys::{Action, ConfirmInput, InputInput, MenuInput, PickerInput};
+use super::keymap::{Binding, Hint, Keymap};
+use super::keys::{Action, ConfirmInput, InputInput, PickerInput};
 
-pub const BROWSE: Keymap<Action> = Keymap {
+pub const COMMON: Keymap<Action> = Keymap {
     bindings: &[
         Binding {
             action: Action::SelectNext,
@@ -15,71 +15,6 @@ pub const BROWSE: Keymap<Action> = Keymap {
             action: Action::SelectPrev,
             keys: &[Char('k'), Up],
             label: "move",
-        },
-        Binding {
-            action: Action::NextView,
-            keys: &[Char(']')],
-            label: "view",
-        },
-        Binding {
-            action: Action::PrevView,
-            keys: &[Char('[')],
-            label: "view",
-        },
-        Binding {
-            action: Action::NextPanel,
-            keys: &[Tab],
-            label: "panel",
-        },
-        Binding {
-            action: Action::PrevPanel,
-            keys: &[BackTab],
-            label: "panel",
-        },
-        Binding {
-            action: Action::Descend,
-            keys: &[Enter, Char('l'), Right],
-            label: "open",
-        },
-        Binding {
-            action: Action::Ascend,
-            keys: &[Esc, Char('h'), Left, Backspace],
-            label: "back",
-        },
-        Binding {
-            action: Action::Edit,
-            keys: &[Char('e')],
-            label: "edit",
-        },
-        Binding {
-            action: Action::Comment,
-            keys: &[Char('c')],
-            label: "comment",
-        },
-        Binding {
-            action: Action::OpenInBrowser,
-            keys: &[Char('o')],
-            label: "browser",
-        },
-        Binding {
-            action: Action::YankUrl,
-            keys: &[Char('y')],
-            label: "yank",
-        },
-        Binding {
-            action: Action::Reload,
-            keys: &[Char('r')],
-            label: "reload",
-        },
-        Binding {
-            action: Action::ToggleZoom,
-            keys: &[Char('z')],
-            label: "zoom",
-        },
-        Binding {
-            action: Action::ClearRecent,
-            keys: &[Char('x')],
-            label: "clear all",
         },
         Binding {
             action: Action::HalfPageDown,
@@ -102,6 +37,56 @@ pub const BROWSE: Keymap<Action> = Keymap {
             label: "bottom",
         },
         Binding {
+            action: Action::SwapFace,
+            keys: &[Char('m')],
+            label: "ticket or conversation",
+        },
+        Binding {
+            action: Action::ToggleQueued,
+            keys: &[Char(' ')],
+            label: "queue",
+        },
+        Binding {
+            action: Action::GoToNew,
+            keys: &[Char('a')],
+            label: "next new thing",
+        },
+        Binding {
+            action: Action::Edit,
+            keys: &[Char('e')],
+            label: "edit",
+        },
+        Binding {
+            action: Action::Comment,
+            keys: &[Char('c')],
+            label: "comment",
+        },
+        Binding {
+            action: Action::OpenInBrowser,
+            keys: &[Char('o')],
+            label: "open in browser",
+        },
+        Binding {
+            action: Action::YankUrl,
+            keys: &[Char('y')],
+            label: "copy link",
+        },
+        Binding {
+            action: Action::Reload,
+            keys: &[Char('r')],
+            label: "reload",
+        },
+        Binding {
+            action: Action::ToggleZoom,
+            keys: &[Char('z')],
+            label: "full screen",
+        },
+        Binding {
+            action: Action::SetUp,
+            keys: &[Char('T')],
+            label: "set up tabs and panels",
+        },
+        Binding {
             action: Action::Find,
             keys: &[Char('/')],
             label: "find",
@@ -114,7 +99,7 @@ pub const BROWSE: Keymap<Action> = Keymap {
         Binding {
             action: Action::FindPrev,
             keys: &[Char('N')],
-            label: "prev match",
+            label: "previous match",
         },
         Binding {
             action: Action::Workspaces,
@@ -129,22 +114,157 @@ pub const BROWSE: Keymap<Action> = Keymap {
         Binding {
             action: Action::ViewImage,
             keys: &[Char('I')],
-            label: "open",
+            label: "view image",
         },
         Binding {
             action: Action::ToggleImages,
             keys: &[Char('t')],
-            label: "show/hide",
+            label: "show or hide images",
         },
         Binding {
             action: Action::Help,
             keys: &[Char('?')],
-            label: "help",
+            label: "all keys",
         },
         Binding {
             action: Action::Quit,
             keys: &[Char('q')],
             label: "quit",
+        },
+    ],
+};
+
+pub const LIST_KEYS: Keymap<Action> = Keymap {
+    bindings: &[
+        Binding {
+            action: Action::EnterMain,
+            keys: &[Enter, Char('l'), Right],
+            label: "read",
+        },
+        Binding {
+            action: Action::NextPanel,
+            keys: &[Tab],
+            label: "next panel",
+        },
+        Binding {
+            action: Action::PrevPanel,
+            keys: &[BackTab],
+            label: "previous panel",
+        },
+        Binding {
+            action: Action::NextTab,
+            keys: &[Char(']')],
+            label: "next tab",
+        },
+        Binding {
+            action: Action::PrevTab,
+            keys: &[Char('[')],
+            label: "previous tab",
+        },
+        Binding {
+            action: Action::ScrollMainDown,
+            keys: &[Char('J')],
+            label: "scroll the main panel",
+        },
+        Binding {
+            action: Action::ScrollMainUp,
+            keys: &[Char('K')],
+            label: "scroll the main panel",
+        },
+        Binding {
+            action: Action::ToggleDone,
+            keys: &[Char('u')],
+            label: "done",
+        },
+        Binding {
+            action: Action::SeeAll,
+            keys: &[Char('U')],
+            label: "mark all here as seen",
+        },
+        Binding {
+            action: Action::ToggleClosed,
+            keys: &[Char('.')],
+            label: "show or hide finished",
+        },
+        Binding {
+            action: Action::Fold,
+            keys: &[Char('-')],
+            label: "fold",
+        },
+        Binding {
+            action: Action::Unfold,
+            keys: &[Char('=')],
+            label: "unfold",
+        },
+        Binding {
+            action: Action::Display,
+            keys: &[Char('v')],
+            label: "grouping and sorting",
+        },
+        Binding {
+            action: Action::QueueEarlier,
+            keys: &[Char('<')],
+            label: "earlier",
+        },
+        Binding {
+            action: Action::QueueLater,
+            keys: &[Char('>')],
+            label: "later",
+        },
+        Binding {
+            action: Action::KeepTab,
+            keys: &[Char('p')],
+            label: "keep this tab",
+        },
+        Binding {
+            action: Action::Back,
+            keys: &[Esc, Backspace],
+            label: "back",
+        },
+        Binding {
+            action: Action::ClearRecent,
+            keys: &[Char('x')],
+            label: "clear all",
+        },
+    ],
+};
+
+pub const MAIN_KEYS: Keymap<Action> = Keymap {
+    bindings: &[
+        Binding {
+            action: Action::Back,
+            keys: &[Esc, Char('h'), Left, Backspace],
+            label: "back",
+        },
+        Binding {
+            action: Action::SwapFace,
+            keys: &[Char('m'), Char(']'), Char('[')],
+            label: "ticket or conversation",
+        },
+        Binding {
+            action: Action::React,
+            keys: &[Char('+')],
+            label: "react",
+        },
+    ],
+};
+
+pub const CONVERSATION_KEYS: Keymap<Action> = Keymap {
+    bindings: &[
+        Binding {
+            action: Action::Reply,
+            keys: &[Char('r')],
+            label: "reply",
+        },
+        Binding {
+            action: Action::EditComment,
+            keys: &[Char('e')],
+            label: "edit your comment",
+        },
+        Binding {
+            action: Action::DeleteComment,
+            keys: &[Char('d')],
+            label: "delete your comment",
         },
     ],
 };
@@ -157,14 +277,9 @@ pub const GO_GROUP: Keymap<Action> = Keymap {
             label: "top",
         },
         Binding {
-            action: Action::JumpToBottom,
-            keys: &[Char('G')],
-            label: "bottom",
-        },
-        Binding {
-            action: Action::GoToIssue,
-            keys: &[Char('i')],
-            label: "issue",
+            action: Action::Open,
+            keys: &[Char('o'), Char('i')],
+            label: "open anything",
         },
         Binding {
             action: Action::Search,
@@ -212,79 +327,11 @@ pub const CTRL: Keymap<Action> = Keymap {
             label: "page up",
         },
         Binding {
-            action: Action::HistoryBack,
+            action: Action::BrowseRecent,
             keys: &[Char('o')],
-            label: "prev issue",
+            label: "recently viewed",
         },
     ],
-};
-
-pub const DETAIL_KEYS: Keymap<Action> = Keymap {
-    bindings: &[
-        Binding {
-            action: Action::EnterComments,
-            keys: &[Char('m')],
-            label: "comments",
-        },
-        Binding {
-            action: Action::React,
-            keys: &[Char('+')],
-            label: "react",
-        },
-        Binding {
-            action: Action::HistoryForward,
-            keys: &[Tab],
-            label: "next issue",
-        },
-        Binding {
-            action: Action::HistoryBack,
-            keys: &[BackTab],
-            label: "prev issue",
-        },
-    ],
-};
-
-pub const COMMENTS_KEYS: Keymap<Action> = Keymap {
-    bindings: &[
-        Binding {
-            action: Action::Reply,
-            keys: &[Char('r')],
-            label: "reply",
-        },
-        Binding {
-            action: Action::EditComment,
-            keys: &[Char('e')],
-            label: "edit",
-        },
-        Binding {
-            action: Action::DeleteComment,
-            keys: &[Char('d')],
-            label: "delete",
-        },
-        Binding {
-            action: Action::React,
-            keys: &[Char('+')],
-            label: "react",
-        },
-        Binding {
-            action: Action::HistoryForward,
-            keys: &[Tab],
-            label: "next issue",
-        },
-        Binding {
-            action: Action::HistoryBack,
-            keys: &[BackTab],
-            label: "prev issue",
-        },
-    ],
-};
-
-pub const VIEW_KEYS: Keymap<Action> = Keymap {
-    bindings: &[Binding {
-        action: Action::ViewDisplay,
-        keys: &[Char('v')],
-        label: "display",
-    }],
 };
 
 pub const VIEW_GROUP: Keymap<Action> = Keymap {
@@ -298,21 +345,6 @@ pub const VIEW_GROUP: Keymap<Action> = Keymap {
             action: Action::CycleSort,
             keys: &[Char('s')],
             label: "sort",
-        },
-    ],
-};
-
-pub const GO_MODAL: Keymap<Action> = Keymap {
-    bindings: &[
-        Binding {
-            action: Action::JumpToTop,
-            keys: &[Char('g')],
-            label: "top",
-        },
-        Binding {
-            action: Action::JumpToBottom,
-            keys: &[Char('G')],
-            label: "bottom",
         },
     ],
 };
@@ -357,41 +389,6 @@ pub const CONFIRM: Keymap<ConfirmInput> = Keymap {
     ],
 };
 
-pub const MENU: Keymap<MenuInput> = Keymap {
-    bindings: &[
-        Binding {
-            action: MenuInput::Next,
-            keys: &[Char('j'), Down],
-            label: "move",
-        },
-        Binding {
-            action: MenuInput::Prev,
-            keys: &[Char('k'), Up],
-            label: "move",
-        },
-        Binding {
-            action: MenuInput::SectionNext,
-            keys: &[Tab],
-            label: "section",
-        },
-        Binding {
-            action: MenuInput::SectionPrev,
-            keys: &[BackTab],
-            label: "section",
-        },
-        Binding {
-            action: MenuInput::Run,
-            keys: &[Enter],
-            label: "run",
-        },
-        Binding {
-            action: MenuInput::Close,
-            keys: &[Esc, Char('q'), Char('?')],
-            label: "close",
-        },
-    ],
-};
-
 pub const INPUT: Keymap<InputInput> = Keymap {
     bindings: &[
         Binding {
@@ -421,3 +418,33 @@ pub const INPUT: Keymap<InputInput> = Keymap {
         },
     ],
 };
+
+pub const PICKER_HINTS: &[Hint<PickerInput>] = &[
+    Hint::Bound(PickerInput::Next),
+    Hint::Bound(PickerInput::Accept),
+    Hint::Bound(PickerInput::Cancel),
+];
+
+pub const SEARCHABLE_PICKER_HINTS: &[Hint<PickerInput>] = &[
+    Hint::Bound(PickerInput::Next),
+    Hint::Bound(PickerInput::Accept),
+    Hint::Literal {
+        keys: "/",
+        label: "search",
+    },
+    Hint::Bound(PickerInput::Cancel),
+];
+
+pub const CONFIRM_HINTS: &[Hint<ConfirmInput>] = &[
+    Hint::Bound(ConfirmInput::Accept),
+    Hint::Bound(ConfirmInput::Reject),
+];
+
+pub const INPUT_HINTS: &[Hint<InputInput>] = &[
+    Hint::Literal {
+        keys: "←/→",
+        label: "move",
+    },
+    Hint::Bound(InputInput::Submit),
+    Hint::Bound(InputInput::Cancel),
+];

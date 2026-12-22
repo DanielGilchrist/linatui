@@ -3,9 +3,9 @@
 use std::sync::OnceLock;
 
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::text::Span;
 
-use crate::api::{Priority, Rgb, StateType};
+use crate::api::{Priority, Rgb, StateType, WorkflowState};
 
 const ACCENT_COLOUR: Color = Color::Yellow;
 
@@ -212,14 +212,57 @@ pub fn group_header() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
-pub fn comment_author() -> Style {
-    group_header()
+pub fn section() -> Style {
+    Style::new()
+        .fg(slot(|o| o.menu_header, Color::Magenta))
+        .add_modifier(Modifier::BOLD)
 }
 
-pub fn menu_header() -> Style {
-    Style::new()
-        .fg(slot(|o| o.menu_header, Color::Green))
+pub fn dim_title() -> Style {
+    dim().add_modifier(Modifier::BOLD)
+}
+
+pub fn unread() -> Style {
+    workspace()
+}
+
+pub fn unread_count() -> Style {
+    workspace().add_modifier(Modifier::BOLD)
+}
+
+pub fn fresh() -> Style {
+    accent().add_modifier(Modifier::BOLD)
+}
+
+pub fn merged() -> Style {
+    Style::new().fg(slot(|o| o.menu_header, Color::Magenta))
+}
+
+pub fn key(text: impl Into<std::borrow::Cow<'static, str>>) -> Span<'static> {
+    Span::styled(text, accent())
+}
+
+fn selection_background() -> Style {
+    let chosen = overrides().and_then(|overrides| overrides.selection_bg);
+
+    match (MODE.get().copied().unwrap_or(ColourMode::Ansi), chosen) {
+        (ColourMode::Monochrome, _) => Style::new().add_modifier(Modifier::REVERSED),
+        (ColourMode::Ansi, Some(colour)) => Style::new().bg(colour),
+        (ColourMode::Ansi, None) => Style::new().bg(Color::DarkGray),
+    }
+}
+
+pub fn selected() -> Style {
+    selection_background()
         .add_modifier(Modifier::BOLD)
+        .remove_modifier(Modifier::DIM)
+}
+
+pub fn resting() -> Style {
+    match MODE.get().copied().unwrap_or(ColourMode::Ansi) {
+        ColourMode::Ansi => selection_background().remove_modifier(Modifier::DIM),
+        ColourMode::Monochrome => Style::new().add_modifier(Modifier::UNDERLINED),
+    }
 }
 
 pub fn reaction_mine() -> Style {
@@ -288,42 +331,17 @@ impl Emphasis {
         }
     }
 
-    pub fn blur_title<'a>(self, line: Line<'a>) -> Line<'a> {
-        match self {
-            Emphasis::Focused => line,
-            Emphasis::Blurred => Line::from(
-                line.spans
-                    .into_iter()
-                    .map(|span| {
-                        let style = span.style.patch(dim()).remove_modifier(Modifier::BOLD);
-
-                        Span::styled(span.content, style)
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-        }
-    }
-
     pub fn highlight(self) -> Style {
-        let selection_bg = overrides().and_then(|overrides| overrides.selection_bg);
-
-        match (self, selection_bg) {
-            (Emphasis::Focused, Some(colour)) => Style::new()
-                .bg(colour)
-                .add_modifier(Modifier::BOLD)
-                .remove_modifier(Modifier::DIM),
-            (Emphasis::Focused, None) => Style::new()
-                .add_modifier(Modifier::REVERSED)
-                .add_modifier(Modifier::BOLD)
-                .remove_modifier(Modifier::DIM),
-            (Emphasis::Blurred, _) => Style::new()
+        match self {
+            Emphasis::Focused => selected(),
+            Emphasis::Blurred => Style::new()
                 .add_modifier(Modifier::BOLD)
                 .remove_modifier(Modifier::DIM),
         }
     }
 }
 
-pub fn priority_style(priority: Priority) -> Style {
+fn priority_style(priority: Priority) -> Style {
     let colour = match priority {
         Priority::Urgent => slot(|o| o.priority_urgent, Color::Red),
         Priority::High => slot(|o| o.priority_high, Color::LightRed),
@@ -335,16 +353,30 @@ pub fn priority_style(priority: Priority) -> Style {
     Style::new().fg(colour)
 }
 
-pub fn priority_glyph(priority: Priority) -> Span<'static> {
-    let glyph = match priority {
-        Priority::Urgent => "!!!",
-        Priority::High => "!! ",
-        Priority::Medium => "!  ",
-        Priority::Low => "-  ",
-        Priority::None => "   ",
+pub fn priority_mark(priority: Priority) -> Span<'static> {
+    let mark = match priority {
+        Priority::Urgent => "‼ ",
+        Priority::High => "▲ ",
+        Priority::Medium => "▪ ",
+        Priority::Low => "▿ ",
+        Priority::None => "  ",
     };
 
-    Span::styled(glyph, priority_style(priority))
+    Span::styled(mark, priority_style(priority))
+}
+
+pub fn state_glyph(workflow: &WorkflowState) -> Span<'static> {
+    let glyph = match workflow.state_type {
+        StateType::Started if workflow.name.contains("Review") => "◕",
+        StateType::Started => "◐",
+        StateType::Completed => "✓",
+        StateType::Triage => "◇",
+        StateType::Cancelled => "✗",
+        StateType::Unstarted => "○",
+        StateType::Backlog => "◌",
+    };
+
+    Span::styled(glyph, state(workflow.state_type))
 }
 
 pub fn state(state_type: StateType) -> Style {

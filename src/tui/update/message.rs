@@ -1,39 +1,35 @@
-use super::nav::clamp_selection;
 use crate::api::{
-    Credential, IssueDetail, IssueSummary, Label, NotificationItem, Page, Session, StateOption,
-    TeamId, User,
+    Credential, IssueDetail, IssueSummary, Label, NotificationItem, NotificationTarget, Page,
+    Session, StateOption, TeamId, User,
 };
 use crate::store::Account;
 use crate::tui::accounts::{self, AccountOrigin, AuthState, CheckOutcome};
 use crate::tui::app::App;
 use crate::tui::cache::Stale;
 use crate::tui::comments;
-use crate::tui::feed::{feed_keep_id, revalidate_focus, FeedKey, FeedRequest};
-use crate::tui::focus::{Cursor, DetailView, Focus, LeftPanel, Reveal, Scroll};
+use crate::tui::feed::{access_visible, FeedRequest};
+use crate::tui::focus::{Face, Focus, Reveal};
 use crate::tui::issue_edit::{stop_assign_picker, LabelResults};
 use crate::tui::message::{
     ApiCommand, Commands, Effect, Effects, FailureTarget, Message, RequestError, RuntimeCommand,
-    StoreCommand,
 };
 use crate::tui::problems::{self, Remedy, Report};
 use crate::tui::status::Status;
-use crate::tui::view::ViewKind;
 use crate::tui::{feed, images, issue_edit};
+
+use crate::tui::message::FeedPayload;
 
 enum Transition {
     SessionLoaded(Session),
     FeedApplied {
-        key: FeedKey,
         request: FeedRequest,
-        page: Page<IssueSummary>,
-        keep: Option<crate::api::IssueId>,
+        feed: FeedPayload,
     },
     InboxApplied {
         request: FeedRequest,
         page: Page<NotificationItem>,
-        active: bool,
-        keep: Option<String>,
     },
+    NotificationsMarked(NotificationTarget),
     CustomViewsLoaded(Vec<crate::api::SavedView>),
     TeamsLoaded(Vec<crate::api::Team>),
     ImageLoaded {
@@ -55,13 +51,9 @@ enum Transition {
     DetailLoaded {
         detail: Box<IssueDetail>,
         reveal: Reveal,
-        focused: bool,
-        settle: bool,
     },
     RecentLoaded(Vec<IssueSummary>),
-    RecentCleared {
-        leave_panel: bool,
-    },
+    RecentCleared,
     StatesLoaded {
         team_id: TeamId,
         states: Vec<StateOption>,
@@ -80,13 +72,11 @@ enum Transition {
     },
     IssueUpdated {
         id: crate::api::IssueId,
-        on_detail: bool,
     },
     ReloadDetail {
         id: crate::api::IssueId,
         reveal: Reveal,
         status: Option<Status>,
-        on_detail: bool,
     },
     AccountAdded {
         account: Box<Account>,
@@ -112,34 +102,16 @@ enum Transition {
 }
 
 pub fn apply(app: &mut App, msg: Message) -> Commands {
-    let transition = reduce(app, msg);
+    let transition = reduce(msg);
     commit(app, transition)
 }
 
-fn reduce(app: &App, msg: Message) -> Transition {
+fn reduce(msg: Message) -> Transition {
     match msg {
         Message::SessionLoaded(session) => Transition::SessionLoaded(session),
-        Message::FeedLoaded { key, request, page } => {
-            let keep = feed_keep_id(app, &key);
-            Transition::FeedApplied {
-                key,
-                request,
-                page,
-                keep,
-            }
-        }
-        Message::InboxLoaded { request, page } => {
-            let active = matches!(app.active_view().kind, ViewKind::Inbox);
-            let keep = active
-                .then(|| app.selected_notification().map(|n| n.grouping_key.clone()))
-                .flatten();
-            Transition::InboxApplied {
-                request,
-                page,
-                active,
-                keep,
-            }
-        }
+        Message::FeedLoaded { request, feed } => Transition::FeedApplied { request, feed },
+        Message::InboxLoaded { request, page } => Transition::InboxApplied { request, page },
+        Message::NotificationsMarked(target) => Transition::NotificationsMarked(target),
         Message::CustomViewsLoaded(views) => Transition::CustomViewsLoaded(views),
         Message::TeamsLoaded { teams } => Transition::TeamsLoaded(teams),
         Message::ImageLoaded { url, image } => Transition::ImageLoaded { url, image },
@@ -147,69 +119,32 @@ fn reduce(app: &App, msg: Message) -> Transition {
         Message::ImageEncoded { url, size, encoded } => {
             Transition::ImageEncoded { url, size, encoded }
         }
-        Message::DetailLoaded { detail, reveal } => {
-            let focused = app
-                .focus()
-                .detail()
-                .is_some_and(|focus| focus.issue.matches_detail(&detail));
-            let revalidates = app
-                .workspace
-                .detail()
-                .value()
-                .is_some_and(|current| current.id == detail.id);
-
-            Transition::DetailLoaded {
-                detail,
-                reveal,
-                focused,
-                settle: focused || revalidates,
-            }
-        }
+        Message::DetailLoaded { detail, reveal } => Transition::DetailLoaded { detail, reveal },
         Message::RecentLoaded(issues) => Transition::RecentLoaded(issues),
-        Message::RecentCleared => Transition::RecentCleared {
-            leave_panel: app.focus().left() == LeftPanel::Recent,
-        },
+        Message::RecentCleared => Transition::RecentCleared,
         Message::StatesLoaded { team_id, states } => Transition::StatesLoaded { team_id, states },
         Message::MembersLoaded { team_id, members } => {
             Transition::MembersLoaded { team_id, members }
         }
         Message::UsersFound { query, users } => Transition::UsersFound { query, users },
         Message::LabelsFound { query, labels } => Transition::LabelsFound { query, labels },
-        Message::IssueUpdated { id } => Transition::IssueUpdated {
-            on_detail: focused_on_issue(app, &id),
+        Message::IssueUpdated { id } => Transition::IssueUpdated { id },
+        Message::CommentPosted { id } => Transition::ReloadDetail {
             id,
+            reveal: Reveal::NewestComment,
+            status: Some(Status::CommentPosted),
         },
-        Message::CommentPosted { id } => {
-            let reveal = match app.focus() {
-                Focus::Detail(detail) if detail.view.is_comments() => Reveal::NewestComment,
-                Focus::Detail(_)
-                | Focus::MyWork
-                | Focus::Recent
-                | Focus::SavedViews
-                | Focus::Teams
-                | Focus::View(_) => Reveal::Bottom,
-            };
-            Transition::ReloadDetail {
-                on_detail: focused_on_issue(app, &id),
-                id,
-                reveal,
-                status: Some(Status::CommentPosted),
-            }
-        }
         Message::CommentEdited { id } => Transition::ReloadDetail {
-            on_detail: focused_on_issue(app, &id),
             id,
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
             status: Some(Status::CommentEdited),
         },
         Message::CommentDeleted { id } => Transition::ReloadDetail {
-            on_detail: focused_on_issue(app, &id),
             id,
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
             status: Some(Status::CommentDeleted),
         },
         Message::ReactionToggled { id } => Transition::ReloadDetail {
-            on_detail: focused_on_issue(app, &id),
             id,
             reveal: Reveal::Keep,
             status: None,
@@ -237,12 +172,6 @@ fn reduce(app: &App, msg: Message) -> Transition {
     }
 }
 
-fn focused_on_issue(app: &App, id: &crate::api::IssueId) -> bool {
-    app.focus()
-        .detail()
-        .is_some_and(|detail| detail.issue.matches_id(id))
-}
-
 fn commit(app: &mut App, transition: Transition) -> Commands {
     match transition {
         Transition::SessionLoaded(session) => {
@@ -250,18 +179,12 @@ fn commit(app: &mut App, transition: Transition) -> Commands {
             app.session.authenticated();
             Commands::default()
         }
-        Transition::FeedApplied {
-            key,
-            request,
-            page,
-            keep,
-        } => feed::commit_feed(app, &key, &request, page, keep),
-        Transition::InboxApplied {
-            request,
-            page,
-            active,
-            keep,
-        } => feed::commit_inbox(app, &request, page, active, keep),
+        Transition::FeedApplied { request, feed } => feed::commit_feed(app, &request, feed),
+        Transition::InboxApplied { request, page } => feed::commit_inbox(app, &request, page),
+        Transition::NotificationsMarked(target) => {
+            settle_mark(app, &target);
+            Commands::default()
+        }
         Transition::CustomViewsLoaded(views) => feed::commit_custom_views(app, views),
         Transition::ImageLoaded { url, image } => {
             images::commit_loaded(app, &url, *image);
@@ -279,28 +202,17 @@ fn commit(app: &mut App, transition: Transition) -> Commands {
             feed::commit_teams(app, teams);
             Commands::default()
         }
-        Transition::DetailLoaded {
-            detail,
-            reveal,
-            focused,
-            settle,
-        } => commit_detail(app, *detail, reveal, focused, settle),
-        Transition::RecentLoaded(issues) => {
-            app.merge_recent(issues);
-
-            let len = app.workspace.recently_viewed.len();
-            clamp_selection(&mut app.workspace.recent_state, len);
-
+        Transition::DetailLoaded { detail, reveal } => {
+            commit_detail(app, *detail, reveal);
             Commands::default()
         }
-        Transition::RecentCleared { leave_panel } => {
+        Transition::RecentLoaded(issues) => {
+            app.merge_recent(issues);
+            Commands::default()
+        }
+        Transition::RecentCleared => {
             app.workspace.recently_viewed.clear();
-            app.workspace.recent_state.select(Some(0));
             app.ui.status = Some(Status::RecentCleared);
-
-            if leave_panel {
-                app.focus_my_work();
-            }
             Commands::default()
         }
         Transition::StatesLoaded { team_id, states } => {
@@ -319,43 +231,21 @@ fn commit(app: &mut App, transition: Transition) -> Commands {
             issue_edit::commit_labels_found(app, &query, labels);
             Commands::default()
         }
-        Transition::IssueUpdated { id, on_detail } => {
+        Transition::IssueUpdated { id } => {
             app.ui.status = Some(Status::IssueUpdated);
             app.workspace.feeds.invalidate_all();
             app.workspace.inbox.mark_stale();
-            let mut refresh = revalidate_focus(app);
+            let mut effects = access_visible(app);
+            effects.extend(reload_detail(app, id, Reveal::Keep));
 
-            if on_detail {
-                app.workspace.begin_detail();
-
-                refresh.push(Effect::Api(ApiCommand::LoadDetail {
-                    target: id.into(),
-                    reveal: Reveal::Top,
-                }));
-            }
-
-            refresh.into()
+            effects.into()
         }
-        Transition::ReloadDetail {
-            id,
-            reveal,
-            status,
-            on_detail,
-        } => {
+        Transition::ReloadDetail { id, reveal, status } => {
             if let Some(status) = status {
                 app.ui.status = Some(status);
             }
 
-            if !on_detail {
-                return Commands::default();
-            }
-
-            app.workspace.begin_detail();
-
-            Commands::from(Effect::Api(ApiCommand::LoadDetail {
-                target: id.into(),
-                reveal,
-            }))
+            reload_detail(app, id, reveal).into()
         }
         Transition::AccountAdded { account, origin } => {
             accounts::commit_added(app, account, origin)
@@ -411,74 +301,50 @@ fn is_active_workspace(app: &App, workspace_key: &str) -> bool {
     app.session.active_workspace() == Some(workspace_key)
 }
 
-fn commit_detail(
-    app: &mut App,
-    detail: IssueDetail,
-    reveal: Reveal,
-    focused: bool,
-    settle: bool,
-) -> Commands {
-    if !settle {
-        return Commands::default();
+fn settle_mark(app: &mut App, target: &NotificationTarget) {
+    let settled = app
+        .workspace
+        .marking
+        .iter()
+        .position(|(marking, _)| marking == target);
+
+    if let Some(at) = settled {
+        app.workspace.marking.remove(at);
     }
-
-    let id = detail.id.clone();
-
-    app.workspace.set_detail(detail, app.now);
-    app.clear_transient_status();
-
-    if !focused {
-        return Commands::default();
-    }
-
-    app.refocus_detail_issue(id.into());
-
-    let Some(detail) = app.workspace.detail().value() else {
-        return Commands::default();
-    };
-    let summary = IssueSummary::from_detail(detail);
-    let len = detail.thread_len();
-    let newest = match reveal {
-        Reveal::NewestComment => comments::newest_comment_index(detail),
-        Reveal::Keep | Reveal::Top | Reveal::Bottom => None,
-    };
-
-    if let Some(view) = app.focus().detail().map(|focus| focus.view) {
-        app.set_detail_view(revealed_view(view, reveal, len, newest));
-    }
-
-    app.record_recent(summary);
-
-    let mut effects = Effects::default();
-    effects.push(Effect::Store(StoreCommand::SaveRecent(
-        app.workspace.recently_viewed.clone(),
-    )));
-
-    effects.into()
 }
 
-fn revealed_view(
-    view: DetailView,
-    reveal: Reveal,
-    len: usize,
-    newest: Option<usize>,
-) -> DetailView {
-    match view {
-        DetailView::Reading { scroll } => DetailView::Reading {
-            scroll: match reveal {
-                Reveal::Keep => scroll,
-                Reveal::Top | Reveal::NewestComment => Scroll::Top,
-                Reveal::Bottom => Scroll::Bottom,
-            },
-        },
-        DetailView::Comments { at } if len > 0 => {
-            let index = newest.unwrap_or(at.index()).min(len - 1);
+fn reload_detail(app: &mut App, id: crate::api::IssueId, reveal: Reveal) -> Effects {
+    app.workspace.forget_detail(&id);
 
-            DetailView::Comments {
-                at: Cursor::new(index, len).unwrap_or(at),
-            }
+    if app.workspace.shown() != Some(&id) {
+        return Effects::default();
+    }
+
+    app.workspace
+        .begin_detail()
+        .map(|target| Effect::Api(ApiCommand::LoadDetail { target, reveal }))
+        .into()
+}
+
+fn commit_detail(app: &mut App, detail: IssueDetail, reveal: Reveal) {
+    let newest = comments::newest_comment(&detail).cloned();
+    let position = app.conversation_position();
+
+    if !app.workspace.set_detail(detail, app.now) {
+        return;
+    }
+
+    app.clear_transient_status();
+
+    if reveal == Reveal::NewestComment {
+        app.ui.reading.comment = newest;
+        app.ui.reading.reveal_comment = true;
+
+        if app.focus() == Focus::Main(Face::Ticket) {
+            app.enter_main(Face::Conversation);
         }
-        DetailView::Comments { .. } => DetailView::reading(),
+    } else {
+        app.keep_comment_position(position);
     }
 }
 
@@ -497,9 +363,13 @@ fn commit_failure(app: &mut App, target: FailureTarget, error: RequestError) -> 
         FailureTarget::Session => app.workspace.session.fail(summary),
         FailureTarget::Feed(key) => app.workspace.feeds.get_or_default(&key).fail(summary),
         FailureTarget::Inbox => app.workspace.inbox.fail(summary),
-        FailureTarget::CustomViews => app.workspace.saved_views.views.fail(summary),
-        FailureTarget::Teams => app.workspace.teams.teams.fail(summary),
-        FailureTarget::Detail => app.workspace.fail_detail(summary),
+        FailureTarget::MarkNotifications(target) => {
+            settle_mark(app, &target);
+            app.workspace.inbox.mark_stale();
+        }
+        FailureTarget::CustomViews => app.workspace.saved_views.fail(summary),
+        FailureTarget::Teams => app.workspace.teams.fail(summary),
+        FailureTarget::Detail(target) => app.workspace.fail_detail(&target, summary),
         FailureTarget::States { team_id } => {
             app.workspace.states.get_or_default(&team_id).fail(summary);
         }

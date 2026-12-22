@@ -2,75 +2,118 @@
 source: tests/monochrome.rs
 expression: frame
 ---
-┌Assigned to me · In Progress · Inbox────┐┌DAN2-7────────────────────────────────────────────────────────────┐
-    [0] fg=Some(Reset) bg=Some(Reset) mod=NONE "┌"
-    [1] fg=Some(Reset) bg=Some(Reset) mod=BOLD "Assigned to me"
-    [15] fg=Some(Reset) bg=Some(Reset) mod=DIM " · In Progress · Inbox"
-    [37] fg=Some(Reset) bg=Some(Reset) mod=NONE "────┐"
-    [42] fg=Some(Reset) bg=Some(Reset) mod=DIM "┌DAN2-7────────────────────────────────────────────────────────────┐"
-│!!! DAN2-7 In Progress Wood-fired oven r││DAN2-7  In Progress  Urgent                                       │
+╭1 [ Assigned │ My cycle ]───────────╮╭enter DAN2-7 │ m Conversation 4───────────────────────────────────────╮
+    [0] fg=Some(Reset) bg=Some(Reset) mod=NONE "╭1 [ "
+    [5] fg=Some(Reset) bg=Some(Reset) mod=BOLD "Assigned"
+    [13] fg=Some(Reset) bg=Some(Reset) mod=DIM " │ My cycle"
+    [24] fg=Some(Reset) bg=Some(Reset) mod=NONE " ]───────────╮"
+    [38] fg=Some(Reset) bg=Some(Reset) mod=DIM "╭enter "
+    [45] fg=Some(Reset) bg=Some(Reset) mod=BOLD | DIM "DAN2-7"
+    [51] fg=Some(Reset) bg=Some(Reset) mod=DIM " │ m Conversation 4───────────────────────────────────────╮"
+│In Progress 3                       ││ Wood-fired oven runs 40°C too hot on Friday nights                   │
     [0] fg=Some(Reset) bg=Some(Reset) mod=NONE "│"
-    [1] fg=Some(Reset) bg=Some(Reset) mod=BOLD | REVERSED "!!! DAN2-7 In Progress Wood-fired oven r"
-    [41] fg=Some(Reset) bg=Some(Reset) mod=NONE "│"
-    [42] fg=Some(Reset) bg=Some(Reset) mod=DIM "│DAN2-7"
-    [49] fg=Some(Reset) bg=Some(Reset) mod=NONE "  In Progress  Urgent                                       "
+    [1] fg=Some(Reset) bg=Some(Reset) mod=BOLD | DIM "In Progress"
+    [12] fg=Some(Reset) bg=Some(Reset) mod=DIM " 3"
+    [14] fg=Some(Reset) bg=Some(Reset) mod=NONE "                       │"
+    [38] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+    [40] fg=Some(Reset) bg=Some(Reset) mod=BOLD "Wood-fired oven runs 40°C too hot on Friday nights"
     [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-│!!! DAN-10 In Progress Sprinkle dispense││Wood-fired oven runs 40°C too hot on Friday nights                │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=NONE "│!!! "
-    [5] fg=Some(Reset) bg=Some(Reset) mod=DIM "DAN-10"
-    [11] fg=Some(Reset) bg=Some(Reset) mod=NONE " In Progress Sprinkle dispense│"
-    [42] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-    [43] fg=Some(Reset) bg=Some(Reset) mod=BOLD "Wood-fired oven runs 40°C too hot on Friday nights"
+│●‼ ◐ DAN2-7   Wood-fired oven runs …││ ◐ In Progress · ‼ Urgent · you · updated 2h ago   oven               │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=NONE "│"
+    [1] fg=Some(Reset) bg=Some(Reset) mod=BOLD | REVERSED "●‼ ◐ DAN2-7   Wood-fired oven runs …"
+    [37] fg=Some(Reset) bg=Some(Reset) mod=NONE "│"
+    [38] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+    [39] fg=Some(Reset) bg=Some(Reset) mod=NONE " ◐ In Progress"
+    [53] fg=Some(Reset) bg=Some(Reset) mod=DIM " · "
+    [56] fg=Some(Reset) bg=Some(Reset) mod=NONE "‼ Urgent"
+    [64] fg=Some(Reset) bg=Some(Reset) mod=DIM " · "
+    [67] fg=Some(Reset) bg=Some(Reset) mod=NONE "you"
+    [70] fg=Some(Reset) bg=Some(Reset) mod=DIM " · updated 2h ago"
+    [87] fg=Some(Reset) bg=Some(Reset) mod=NONE "   oven               "
     [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-│!!  DAN2-2 In Progress Delivery driver G││@dan  oven                                                        │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=NONE "│!!  "
-    [5] fg=Some(Reset) bg=Some(Reset) mod=DIM "DAN2-2"
-    [11] fg=Some(Reset) bg=Some(Reset) mod=NONE " In Progress Delivery driver G│"
-    [42] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-    [43] fg=Some(Reset) bg=Some(Reset) mod=NONE "@dan  oven                                                        "
+│●‼ ◐ DAN-10   Sprinkle dispenser ja…││                                                                      │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=NONE "│●‼ ◐ "
+    [6] fg=Some(Reset) bg=Some(Reset) mod=DIM "DAN-10   "
+    [15] fg=Some(Reset) bg=Some(Reset) mod=NONE "Sprinkle dispenser ja…│"
+    [38] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
     [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-│!!! DAN2-3 Todo Add gluten-free base opt││https://linear.app/dans-donuts/issue/DAN2-7                       │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=NONE "│!!! "
-    [5] fg=Some(Reset) bg=Some(Reset) mod=DIM "DAN2-3"
-    [11] fg=Some(Reset) bg=Some(Reset) mod=NONE " Todo Add gluten-free base opt│"
-    [42] fg=Some(Reset) bg=Some(Reset) mod=DIM "│https://linear.app/dans-donuts/issue/DAN2-7"
+│ ▲ ◐ DAN2-2   Delivery driver GPS p…││ ┃ dan 2h ago  Still climbing. Confirmed the flue damper is stic…  m  │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=NONE "│ ▲ ◐ "
+    [6] fg=Some(Reset) bg=Some(Reset) mod=DIM "DAN2-2   "
+    [15] fg=Some(Reset) bg=Some(Reset) mod=NONE "Delivery driver GPS p…│"
+    [38] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+    [39] fg=Some(Reset) bg=Some(Reset) mod=NONE " ┃ "
+    [42] fg=Some(Reset) bg=Some(Reset) mod=BOLD "dan 2h ago  "
+    [54] fg=Some(Reset) bg=Some(Reset) mod=DIM "Still climbing. Confirmed the flue damper is stic…"
+    [104] fg=Some(Reset) bg=Some(Reset) mod=NONE "  m  "
     [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-└ 1 of 7 ────────────────────────────────┘│                                                                  │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=NONE "└"
-    [1] fg=Some(Reset) bg=Some(Reset) mod=DIM " 1 of 7 "
-    [9] fg=Some(Reset) bg=Some(Reset) mod=NONE "────────────────────────────────┘"
-    [42] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+│Todo 2                              ││                                                                      │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=NONE "│"
+    [1] fg=Some(Reset) bg=Some(Reset) mod=BOLD | DIM "Todo"
+    [5] fg=Some(Reset) bg=Some(Reset) mod=DIM " 2"
+    [7] fg=Some(Reset) bg=Some(Reset) mod=NONE "                              │"
+    [38] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
     [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-┌Recently viewed─────────────────────────┐│Press enter to load the description and comments                  │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "┌Recently viewed─────────────────────────┐│Press enter to load the description and comments"
+│ ‼ ○ DAN2-3   Add gluten-free base …││ Symptoms                                                             │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=NONE "│ ‼ ○ "
+    [6] fg=Some(Reset) bg=Some(Reset) mod=DIM "DAN2-3   "
+    [15] fg=Some(Reset) bg=Some(Reset) mod=NONE "Add gluten-free base …│"
+    [38] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+    [40] fg=Some(Reset) bg=Some(Reset) mod=BOLD "Symptoms"
     [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-│Issues you open land here               ││                                                                  │
+│ ▲ ○ DAN-13   Introduce a maple-bac…││                                                                      │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=NONE "│ ▲ ○ "
+    [6] fg=Some(Reset) bg=Some(Reset) mod=DIM "DAN-13   "
+    [15] fg=Some(Reset) bg=Some(Reset) mod=NONE "Introduce a maple-bac…│"
+    [38] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+    [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+╰──────────────────────────────1 of 7╯│ During the Friday rush the stone oven creeps past 480°C and bases    │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=NONE "╰──────────────────────────────"
+    [31] fg=Some(Reset) bg=Some(Reset) mod=DIM "1 of 7"
+    [37] fg=Some(Reset) bg=Some(Reset) mod=NONE "╯"
+    [38] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+    [39] fg=Some(Reset) bg=Some(Reset) mod=NONE " During the Friday rush the stone oven creeps past "
+    [90] fg=Some(Reset) bg=Some(Reset) mod=BOLD "480°C"
+    [95] fg=Some(Reset) bg=Some(Reset) mod=NONE " and bases    "
+    [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+╭2 Queue─────────────────────────────╮│ scorch before the cheese melts.                                      │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "╭2 "
+    [3] fg=Some(Reset) bg=Some(Reset) mod=BOLD | DIM "Queue"
+    [8] fg=Some(Reset) bg=Some(Reset) mod=DIM "─────────────────────────────╮│"
+    [39] fg=Some(Reset) bg=Some(Reset) mod=NONE " scorch before the cheese melts.                                      "
+    [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+│space on any ticket puts it here    ││                                                                      │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "│space on any ticket puts it here"
+    [37] fg=Some(Reset) bg=Some(Reset) mod=DIM "││"
+    [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+╰────────────────────────────────────╯│ • Expected: steady 430°C                                             │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "╰────────────────────────────────────╯│"
+    [39] fg=Some(Reset) bg=Some(Reset) mod=NONE " • Expected: steady 430°C                                             "
+    [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+╭3 Inbox +2──────────────────────────╮│ • Actual: 470-480°C                                                  │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "╭3 "
+    [3] fg=Some(Reset) bg=Some(Reset) mod=BOLD | DIM "Inbox +2"
+    [11] fg=Some(Reset) bg=Some(Reset) mod=DIM "──────────────────────────╮│"
+    [39] fg=Some(Reset) bg=Some(Reset) mod=NONE " • Actual: 470-480°C                                                  "
+    [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+│● DAN2-7    danniiee replied     10h││ • Suspect the flue damper is sticking open                           │
     [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-    [1] fg=Some(Reset) bg=Some(Reset) mod=NONE "Issues you open land here               "
-    [41] fg=Some(Reset) bg=Some(Reset) mod=DIM "││"
+    [1] fg=Some(Reset) bg=Some(Reset) mod=NONE "● "
+    [3] fg=Some(Reset) bg=Some(Reset) mod=DIM "DAN2-7   "
+    [13] fg=Some(Reset) bg=Some(Reset) mod=BOLD "danniiee replied   "
+    [32] fg=Some(Reset) bg=Some(Reset) mod=DIM "  10h││"
+    [39] fg=Some(Reset) bg=Some(Reset) mod=NONE " • Suspect the flue damper is sticking open                           "
     [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-└────────────────────────────────────────┘│                                                                  │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "└────────────────────────────────────────┘│"
-    [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-┌Saved Views─────────────────────────────┐│                                                                  │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "┌Saved Views─────────────────────────────┐│"
-    [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-│⠋  Loading…                             ││                                                                  │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "│⠋  Loading…"
-    [41] fg=Some(Reset) bg=Some(Reset) mod=DIM "││"
-    [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-└────────────────────────────────────────┘│                                                                  │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "└────────────────────────────────────────┘│"
-    [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-┌Teams───────────────────────────────────┐│                                                                  │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "┌Teams───────────────────────────────────┐│"
-    [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-│⠋  Loading…                             ││                                                                  │
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "│⠋  Loading…"
-    [41] fg=Some(Reset) bg=Some(Reset) mod=DIM "││"
-    [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-└────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────┘
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "└────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────┘"
- j move   ] view   tab panel   1-9 jump   enter open   o browser   y yank   / find   z z… Dan's Donuts · @dan
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM " j move   ] view   tab panel   1-9 jump   enter open   o browser   y yank   / find   z z…"
-    [89] fg=Some(Reset) bg=Some(Reset) mod=NONE " Dan's Donuts · @dan "
+╰──────────────────────────────1 of 3╯╰────────────────────────────────────────────────────────────16 more J↓╯
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "╰──────────────────────────────1 of 3╯╰────────────────────────────────────────────────────────────16 more J↓╯"
+ enter read   space queue   m conversation   e edit status, priority…                               ? all keys
+    [0] fg=Some(Reset) bg=Some(Reset) mod=NONE " enter"
+    [6] fg=Some(Reset) bg=Some(Reset) mod=DIM " read   "
+    [14] fg=Some(Reset) bg=Some(Reset) mod=NONE "space"
+    [19] fg=Some(Reset) bg=Some(Reset) mod=DIM " queue   "
+    [28] fg=Some(Reset) bg=Some(Reset) mod=NONE "m"
+    [29] fg=Some(Reset) bg=Some(Reset) mod=DIM " conversation   "
+    [45] fg=Some(Reset) bg=Some(Reset) mod=NONE "e"
+    [46] fg=Some(Reset) bg=Some(Reset) mod=DIM " edit status, priority…   "
+    [72] fg=Some(Reset) bg=Some(Reset) mod=NONE "                            ?"
+    [101] fg=Some(Reset) bg=Some(Reset) mod=DIM " all keys"

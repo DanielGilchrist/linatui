@@ -2,19 +2,19 @@
 source: tests/render.rs
 expression: "render_to_string(&mut app, 84, 16)"
 ---
-┌Assigned to me 1/3────────────┐┌Preview───────────────────────────────────────────┐
-│⠋  Loading…                   ││No issue selected                                 │
-│                              ││                                                  │
-│                              ││                                                  │
-│                              ││                                                  │
-└────────────────────────────┌Go to───────────────────┐                            │
-┌Recently viewed─────────────│g  top                  │                            │
-│Issues you open land here   │G  bottom               │                            │
-└────────────────────────────│i  issue                │                            │
-┌Saved Views─────────────────│s  search               │                            │
-│⠋  Loading…                 └────────────────────────┘                            │
-└──────────────────────────────┘│                                                  │
-┌Teams─────────────────────────┐│                                                  │
-│⠋  Loading…                   ││                                                  │
-└──────────────────────────────┘└──────────────────────────────────────────────────┘
- g top   G bottom   i issue   s search   esc cancel              Test · connecting…
+╭1 [ Assigned │ My cycle ]───────────╮╭Assigned────────────────────────────────────╮
+│⠋  Loading…                         ││ Assigned                                   │
+│                                    ││                                            │
+│                                    ││                                            │
+│                                    ││                                            │
+│                                    ││                                            │
+│                        ╭Go to───────────────────────────╮                        │
+│                        │g  top                          │                        │
+╰────────────────────────│o/i  open anything              │                        │
+╭2 Queue─────────────────│s  search                       │                        │
+│space on any ticket puts╰────────────────────────────────╯                        │
+╰────────────────────────────────────╯│                                            │
+╭3 Inbox─────────────────────────────╮│                                            │
+│⠋  Loading…                         ││                                            │
+╰────────────────────────────────────╯╰────────────────────────────────────────────╯
+ g top   o open anything   s search   esc cancel               Test · connecting…

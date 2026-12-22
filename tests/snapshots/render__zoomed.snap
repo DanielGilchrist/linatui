@@ -1,0 +1,30 @@
+---
+source: tests/render.rs
+expression: "render_to_string(&mut app, 110, 26)"
+---
+╭1 [ Assigned │ My cycle ]───────────────────────────────────────────────────────────────────────────────────╮
+│In Progress 3                                                                                               │
+│●‼ ◐ DAN2-7   Wood-fired oven runs 40°C too hot on Friday nights                                            │
+│●‼ ◐ DAN-10   Sprinkle dispenser jams during the morning rush                                               │
+│ ▲ ◐ DAN2-2   Delivery driver GPS points to the old shopfront                                               │
+│Todo 2                                                                                                      │
+│ ‼ ○ DAN2-3   Add gluten-free base option to the online menu                                                │
+│ ▲ ○ DAN-13   Introduce a maple-bacon donut for the winter menu                                             │
+│Backlog 2                                                                                                   │
+│ ▲ ◌ DAN2-5   Settle the pineapple-on-pizza debate once and for all                                         │
+│   ◌ DAN-15   Coffee pairing bundle for donut boxes                                                         │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────1 of 7╯
+╭2 Queue─────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│space on any ticket puts it here                                                                            │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭3 Inbox +2──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│● DAN2-7    danniiee replied         New comment on DAN2-7 (wood-fired oven)                             10h│
+│● DAN-10    danniiee assigned you    You were assigned DAN-10 (sprinkle dispenser jams)                   1d│
+│  DAN2-5    danniiee status changed  DAN2-5 moved to Backlog (pineapple debate)                           2d│
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────1 of 3╯
+ enter read   space queue   m conversation   e edit status, priority…                               ? all keys

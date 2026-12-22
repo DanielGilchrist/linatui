@@ -6,7 +6,8 @@ use crate::api::Timestamp;
 pub enum Event {
     Input(KeyEvent),
     Resize,
-    Message { lane: Lane, message: Message },
+    WindowFocused(bool),
+    Message { lane: Lane, message: Box<Message> },
     Tick(Timestamp),
     Ignored,
     Closed,

@@ -1,5 +1,6 @@
 use cynic::{QueryFragment, QueryVariables};
 
+use super::my_issues::{IssueLabelConnection, PageInfo, ParentIssue, Team, User, WorkflowState};
 use super::scalars::DateTime;
 use super::schema;
 
@@ -8,48 +9,6 @@ pub struct SearchVariables {
     pub term: String,
     pub first: Option<i32>,
     pub after: Option<String>,
-}
-
-#[derive(Debug, Clone, QueryFragment)]
-#[cynic(schema_path = "schema.graphql")]
-pub struct PageInfo {
-    pub has_next_page: bool,
-    pub end_cursor: Option<String>,
-}
-
-#[derive(Debug, Clone, QueryFragment)]
-#[cynic(schema_path = "schema.graphql")]
-pub struct WorkflowState {
-    pub name: String,
-    #[cynic(rename = "type")]
-    pub state_type: String,
-}
-
-#[derive(Debug, Clone, QueryFragment)]
-#[cynic(schema_path = "schema.graphql")]
-pub struct User {
-    pub display_name: String,
-}
-
-#[derive(Debug, Clone, QueryFragment)]
-#[cynic(schema_path = "schema.graphql")]
-pub struct IssueLabel {
-    pub id: cynic::Id,
-    pub name: String,
-    #[cynic(rename = "color")]
-    pub colour: String,
-}
-
-#[derive(Debug, Clone, QueryFragment)]
-#[cynic(schema_path = "schema.graphql")]
-pub struct IssueLabelConnection {
-    pub nodes: Vec<IssueLabel>,
-}
-
-#[derive(Debug, Clone, QueryFragment)]
-#[cynic(schema_path = "schema.graphql")]
-pub struct Team {
-    pub id: cynic::Id,
 }
 
 #[derive(Debug, Clone, QueryFragment)]
@@ -65,7 +24,9 @@ pub struct IssueSearchResult {
     pub state: WorkflowState,
     pub team: Team,
     pub assignee: Option<User>,
+    #[arguments(first: 10)]
     pub labels: IssueLabelConnection,
+    pub parent: Option<ParentIssue>,
 }
 
 #[derive(Debug, QueryFragment)]

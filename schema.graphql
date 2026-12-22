@@ -26051,6 +26051,9 @@ type ViewPreferencesValues {
 
   """The issue ordering."""
   viewOrdering: String
+
+  """The issue ordering direction."""
+  viewOrderingDirection: String
 }
 
 """The client view this custom view is targeting."""

@@ -1,11 +1,17 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{Credential, IssueSummary, NotificationItem, Timestamp};
-use crate::tui::feed::{Feed, FeedKey, FeedStore, HasId, STALE_HORIZON};
+use crate::api::{
+    Credential, IssueFilter, IssueSummary, NotificationItem, SavedView, Timestamp, ViewId,
+    ViewPreferences,
+};
+use crate::tui::feed::{Feed, FeedKey, HasId, STALE_HORIZON};
+use crate::tui::panels::{Memory, Setup};
+use crate::tui::workspace::WorkspaceData;
 
-const FEEDS_VERSION: u32 = 2;
+const FEEDS_VERSION: u32 = 4;
 const FEED_ITEM_CAP: usize = 100;
 const ACCOUNTS_VERSION: u32 = 1;
 
@@ -52,6 +58,14 @@ impl StateDir {
         self.0.join(format!("feeds-{namespace}.json"))
     }
 
+    pub fn setup(&self, namespace: &str) -> PathBuf {
+        self.0.join(format!("panels-{namespace}.toml"))
+    }
+
+    fn memory(&self, namespace: &str) -> PathBuf {
+        self.0.join(format!("memory-{namespace}.json"))
+    }
+
     fn recent(&self, namespace: &str) -> PathBuf {
         self.0.join(format!("recently-viewed-{namespace}.json"))
     }
@@ -80,7 +94,7 @@ pub fn save_accounts(dir: &StateDir, accounts: &[Account], active: Option<&str>)
     };
 
     if let Ok(json) = serde_json::to_string(&store) {
-        write_atomic(&path, &json);
+        let _ = write_atomic(&path, &json);
         restrict_permissions(&path);
     }
 }
@@ -88,6 +102,8 @@ pub fn save_accounts(dir: &StateDir, accounts: &[Account], active: Option<&str>)
 pub fn forget_workspace(dir: &StateDir, namespace: &str) {
     let _ = std::fs::remove_file(dir.feeds(namespace));
     let _ = std::fs::remove_file(dir.recent(namespace));
+    let _ = std::fs::remove_file(dir.setup(namespace));
+    let _ = std::fs::remove_file(dir.memory(namespace));
 }
 
 #[cfg(unix)]
@@ -122,6 +138,9 @@ pub struct PersistedCache {
     pub version: u32,
     pub issues: Vec<(FeedKey, PersistedFeed<IssueSummary>)>,
     pub inbox: Option<PersistedFeed<NotificationItem>>,
+    pub saved_views: Option<Vec<SavedView>>,
+    #[serde(default)]
+    pub view_preferences: HashMap<ViewId, ViewPreferences>,
 }
 
 fn persist_feed<T: HasId + Clone>(feed: &Feed<T>) -> PersistedFeed<T> {
@@ -134,14 +153,12 @@ fn persist_feed<T: HasId + Clone>(feed: &Feed<T>) -> PersistedFeed<T> {
     }
 }
 
-pub fn build_cache(
-    feeds: &FeedStore,
-    inbox: &Feed<NotificationItem>,
-    now: Timestamp,
-) -> PersistedCache {
-    let issues = feeds
+pub fn build_cache(workspace: &WorkspaceData, now: Timestamp) -> PersistedCache {
+    let inbox = &workspace.inbox;
+    let issues = workspace
+        .feeds
         .iter()
-        .filter(|(key, _)| !key.is_search())
+        .filter(|(key, _)| is_worth_keeping(key))
         .filter(|(_, feed)| !feed.items().is_empty() && fresh_enough(now, feed.fetched_at()))
         .map(|(key, feed)| (key.clone(), persist_feed(feed)))
         .collect();
@@ -153,6 +170,16 @@ pub fn build_cache(
         version: FEEDS_VERSION,
         issues,
         inbox,
+        saved_views: workspace.saved_views.value().cloned(),
+        view_preferences: workspace.view_preferences.clone(),
+    }
+}
+
+fn is_worth_keeping(key: &FeedKey) -> bool {
+    match key {
+        FeedKey::Search(_) => false,
+        FeedKey::Issues(filter) => !matches!(filter, IssueFilter::Ids(_)),
+        FeedKey::View(_) => true,
     }
 }
 
@@ -163,20 +190,25 @@ pub fn load_feeds(dir: &StateDir, namespace: &str) -> Option<PersistedCache> {
     (cache.version == FEEDS_VERSION).then_some(cache)
 }
 
-fn write_atomic(path: &Path, contents: &str) {
+fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
+    let explain = |error: std::io::Error| format!("{}: {error}", path.display());
+
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir).map_err(explain)?;
     }
 
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    if std::fs::write(&tmp, contents).is_ok() && std::fs::rename(&tmp, path).is_err() {
+    std::fs::write(&tmp, contents).map_err(explain)?;
+
+    std::fs::rename(&tmp, path).map_err(|error| {
         let _ = std::fs::remove_file(&tmp);
-    }
+        explain(error)
+    })
 }
 
 pub fn save_feeds(dir: &StateDir, namespace: &str, cache: &PersistedCache) {
     if let Ok(json) = serde_json::to_string(cache) {
-        write_atomic(&dir.feeds(namespace), &json);
+        let _ = write_atomic(&dir.feeds(namespace), &json);
     }
 
     prune_orphan_namespaces(dir, namespace);
@@ -222,8 +254,33 @@ pub fn load_recent(dir: &StateDir, namespace: &str) -> Vec<IssueSummary> {
 
 pub fn save_recent(dir: &StateDir, namespace: &str, issues: &[IssueSummary]) {
     if let Ok(json) = serde_json::to_string(issues) {
-        write_atomic(&dir.recent(namespace), &json);
+        let _ = write_atomic(&dir.recent(namespace), &json);
     }
+}
+
+pub fn load_setup(dir: &StateDir, namespace: &str) -> Result<Setup, String> {
+    match std::fs::read_to_string(dir.setup(namespace)) {
+        Ok(text) => Setup::parse(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Setup::default()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub fn save_setup(dir: &StateDir, namespace: &str, setup: &Setup) -> Result<(), String> {
+    write_atomic(&dir.setup(namespace), &setup.to_text()?)
+}
+
+pub fn load_memory(dir: &StateDir, namespace: &str) -> Memory {
+    std::fs::read_to_string(dir.memory(namespace))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_memory(dir: &StateDir, namespace: &str, memory: &Memory) -> Result<(), String> {
+    let json = serde_json::to_string(memory).map_err(|error| error.to_string())?;
+
+    write_atomic(&dir.memory(namespace), &json)
 }
 
 fn fresh_enough(now: Timestamp, fetched_at: Timestamp) -> bool {
@@ -256,12 +313,14 @@ mod tests {
             branch_name: String::new(),
             team_id: TeamId::default(),
             updated_at: Default::default(),
+            parent: None,
         }
     }
 
     #[test]
     fn build_cache_caps_items_marks_truncated_and_drops_search_and_stale() -> TestResult {
-        let mut feeds = FeedStore::default();
+        let mut workspace = WorkspaceData::new();
+        let feeds = &mut workspace.feeds;
         let many: Vec<IssueSummary> = (0..FEED_ITEM_CAP + 5)
             .map(|n| issue(&format!("i{n}")))
             .collect();
@@ -283,7 +342,7 @@ mod tests {
         );
 
         let now = Timestamp::from_epoch(STALE_HORIZON + 500);
-        let cache = build_cache(&feeds, &Feed::default(), now);
+        let cache = build_cache(&workspace, now);
 
         assert_eq!(cache.issues.len(), 1, "search and stale feeds excluded");
 
@@ -299,7 +358,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("feeds.json");
 
-        write_atomic(&path, "{\"ok\":true}");
+        write_atomic(&path, "{\"ok\":true}")?;
 
         assert_eq!(std::fs::read_to_string(&path)?, "{\"ok\":true}");
 
@@ -338,22 +397,37 @@ mod tests {
     }
 
     #[test]
-    fn a_cache_written_before_team_scoped_feeds_still_loads() -> TestResult {
-        let legacy = r#"{"version":2,"issues":[[{"Issues":{"assigned_to_me":true,
-            "created_by_me":false,"state_types_in":[],"state_types_nin":["completed"],
-            "label":null}},{"items":[],"truncated":false,
-            "fetched_at":"2026-07-16T09:00:00Z"}]],"inbox":null}"#;
+    fn the_setup_and_memory_round_trip_and_go_with_the_workspace() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let setup = Setup::parse("[[panel]]\ntab = [{ show = \"inbox\" }]\n")?;
+        let mut memory = Memory::default();
+        memory.queue.push(issue("q1"));
 
-        let cache: PersistedCache = serde_json::from_str(legacy)?;
+        assert_eq!(load_setup(&state, "ns")?, Setup::default());
 
-        assert_eq!(cache.version, FEEDS_VERSION);
+        save_setup(&state, "ns", &setup)?;
+        save_memory(&state, "ns", &memory)?;
 
-        let (key, _) = cache.issues.first().ok_or("no persisted feed")?;
+        assert_eq!(load_setup(&state, "ns")?, setup);
+        assert_eq!(load_memory(&state, "ns"), memory);
 
-        match key {
-            FeedKey::Issues(filter) => assert_eq!(filter.team, None),
-            other => return Err(format!("expected an issues feed key, got {other:?}").into()),
-        }
+        forget_workspace(&state, "ns");
+
+        assert_eq!(load_setup(&state, "ns")?, Setup::default());
+        assert_eq!(load_memory(&state, "ns"), Memory::default());
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_setup_that_cannot_be_read_is_reported_and_left_alone() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        std::fs::write(state.setup("ns"), "[[panel")?;
+
+        assert!(load_setup(&state, "ns").is_err());
+        assert_eq!(std::fs::read_to_string(state.setup("ns"))?, "[[panel");
 
         Ok(())
     }
@@ -370,6 +444,8 @@ mod tests {
             version: FEEDS_VERSION + 1,
             issues: Vec::new(),
             inbox: None,
+            saved_views: None,
+            view_preferences: Default::default(),
         };
 
         let json = serde_json::to_string(&cache)?;

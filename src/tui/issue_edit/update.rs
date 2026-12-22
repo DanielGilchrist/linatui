@@ -10,7 +10,7 @@ use crate::tui::app::{App, FocusedIssue};
 use crate::tui::cache::{RefreshPolicy, Remote};
 use crate::tui::focus::{navigate_list, select_edge, Direction, Edge};
 use crate::tui::message::{ApiCommand, Effect, Effects};
-use crate::tui::overlay::{Confirm, Input, InputPurpose, Overlay};
+use crate::tui::overlay::{Confirm, Input, InputPurpose, Overlay, PrefixUnder};
 use crate::tui::status::Status;
 use crate::tui::update::input::{is_plain, open_prefix};
 use crate::tui::update::issue::require;
@@ -22,7 +22,7 @@ const STATES_REFRESH: RefreshPolicy = RefreshPolicy::new(60 * 60, 24 * 60 * 60);
 const MEMBERS_REFRESH: RefreshPolicy = RefreshPolicy::new(60 * 60, 24 * 60 * 60);
 
 pub(crate) fn open_status_picker(app: &mut App) -> Report {
-    let target = match require(app.action_target(), Status::NeedOpenIssue) {
+    let target = match require(app.action_target(), Status::NeedHighlightedIssue) {
         Ok(target) => target,
         Err(status) => return Report::status(status),
     };
@@ -31,7 +31,7 @@ pub(crate) fn open_status_picker(app: &mut App) -> Report {
 }
 
 pub(crate) fn open_assign_picker(app: &mut App) -> Report {
-    let target = match require(app.action_target(), Status::NeedOpenIssue) {
+    let target = match require(app.action_target(), Status::NeedHighlightedIssue) {
         Ok(target) => target,
         Err(status) => return Report::status(status),
     };
@@ -40,7 +40,7 @@ pub(crate) fn open_assign_picker(app: &mut App) -> Report {
 }
 
 pub(crate) fn open_priority_picker(app: &mut App) -> Report {
-    let target = match require(app.action_target(), Status::NeedOpenIssue) {
+    let target = match require(app.action_target(), Status::NeedHighlightedIssue) {
         Ok(target) => target,
         Err(status) => return Report::status(status),
     };
@@ -49,7 +49,7 @@ pub(crate) fn open_priority_picker(app: &mut App) -> Report {
 }
 
 pub(crate) fn open_labels(app: &mut App) -> Report {
-    let target = match require(app.action_target(), Status::NeedOpenIssue) {
+    let target = match require(app.action_target(), Status::NeedHighlightedIssue) {
         Ok(target) => target,
         Err(status) => return Report::status(status),
     };
@@ -72,7 +72,7 @@ fn current_labels(app: &App) -> Vec<Label> {
         return detail.labels.clone();
     }
 
-    app.view_selected_issue()
+    app.selected_issue()
         .map(|issue| issue.labels.clone())
         .unwrap_or_default()
 }
@@ -241,7 +241,7 @@ pub(crate) fn apply_picker(mut picker: Picker, key: KeyEvent) -> Outcome {
             return Outcome::set(Overlay::Input(Input::new(purpose, "Search people")));
         }
         KeyCode::Char('g') => {
-            return Outcome::set(open_prefix(Overlay::Picker(picker)));
+            return Outcome::set(open_prefix(PrefixUnder::Picker(picker)));
         }
         KeyCode::Char('G') => {
             select_edge(&mut picker.state, picker.items.len(), Edge::Bottom);

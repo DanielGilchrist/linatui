@@ -2,23 +2,23 @@
 source: tests/render.rs
 expression: "render_to_string(&mut app, 100, 20)"
 ---
-┌Assigned to me · In Progress · Inbox┐┌DAN2-7──────────────────────────────────────────────────────┐
-│!!! DAN2-7 In Progress Wood-fired ov││DAN2-7  In Progress                                         ↑
-│!!! DAN-10 In Progress Sprinkle disp││Wood-fired oven runs 40°C too hot on Friday nights          █
-│!!  DAN2-2 In Progress Delivery driv││@dan  oven                                                  █
-│!!! DAN2-3 Todo Add gluten-free base││https://linear.app/dans-donuts/issue/DAN2-7/wood-fired-oven-█
-│!!  DAN-13 Todo Introduce a maple-ba││runs-too-hot                                                █
-│!!  DAN2-5 Backlog Settle the pineap││                                                            █
-│    DAN-15 Backlog Coffe┌Confirm─────────────────────────────────────────┐                        ║
-│                        │Set DAN2-7 to "Todo"?                           │                        ║
-└ 1 of 7 ────────────────│                                                │n creeps past 480°C and ║
-┌Recently viewed─────────│[y] yes    [n] no                               │.                       ║
-│Issues you open land her│                                                │                        ║
-└────────────────────────└────────────────────────────────────────────────┘                        ║
-┌Saved Views─────────────────────────┐│• Actual: 470-480°C                                         ║
-│⠋  Loading…                         ││• Suspect the flue damper is sticking open                  ║
-└────────────────────────────────────┘│                                                            ║
-┌Teams───────────────────────────────┐│Checklist                                                   ║
-│⠋  Loading…                         ││                                                            ↓
-└────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
- enter confirm   esc cancel                                                     Dan's Donuts · @dan
+╭1 Assigned │ My cycle───────────────╮╭DAN2-7 │ m Conversation 4───────────────────────────────────╮
+│In Progress 3                       ││ Wood-fired oven runs 40°C too hot on Friday nights         │
+│●‼ ◐ DAN2-7   Wood-fired oven runs …││ ◐ In Progress · ‼ Urgent · you · updated 2h ago   oven     │
+│●‼ ◐ DAN-10   Sprinkle dispenser ja…││                                                            │
+│ ▲ ◐ DAN2-2   Delivery driver GPS p…││ ┃ dan 2h ago  Still climbing. Confirmed the flue damp…  m  │
+│Todo 2                              ││                                                            │
+│ ‼ ○ DAN2-3   Add gluten-free base …││ Symptoms                                                   │
+│ ▲ ○ DAN-13   Introduce ┌Confirm─────────────────────────────────────────┐                        │
+│Backlog 2               │Set DAN2-7 to "Todo"?                           │en creeps past 480°C    │
+│ ▲ ◌ DAN2-5   Settle the│                                                │melts.                  │
+│   ◌ DAN-15   Coffee pai│[y] yes    [n] no                               │                        │
+│                        │                                                │                        │
+╰────────────────────────└────────────────────────────────────────────────┘                        │
+╭2 Queue─────────────────────────────╮│ • Suspect the flue damper is sticking open                 │
+│space on any ticket puts it here    ││                                                            │
+╰────────────────────────────────────╯│ Checklist                                                  │
+╭3 Inbox +2──────────────────────────╮│                                                            │
+│● DAN2-7    danniiee replied     10h││ [x] Swap the thermocouple                                  │
+╰──────────────────────────────1 of 3╯╰esc back to Assigned──────────────────────────────13 more j↓╯
+ enter confirm   esc cancel

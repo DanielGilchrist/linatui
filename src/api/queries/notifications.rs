@@ -1,8 +1,8 @@
-use cynic::{InlineFragments, QueryFragment, QueryVariables};
+use cynic::{InlineFragments, InputObject, QueryFragment, QueryVariables};
 
+use super::my_issues::{Issue, PageInfo};
 use super::scalars::DateTime;
 use super::schema;
-use crate::api::model::IssueId;
 
 #[derive(Debug, QueryFragment)]
 #[cynic(
@@ -21,13 +21,6 @@ pub struct NotificationsVariables {
     pub after: Option<String>,
 }
 
-#[derive(Debug, Clone, QueryFragment)]
-#[cynic(schema_path = "schema.graphql")]
-pub struct PageInfo {
-    pub has_next_page: bool,
-    pub end_cursor: Option<String>,
-}
-
 #[derive(Debug, QueryFragment)]
 #[cynic(schema_path = "schema.graphql")]
 pub struct NotificationConnection {
@@ -37,42 +30,30 @@ pub struct NotificationConnection {
 
 #[derive(Debug, InlineFragments)]
 #[cynic(schema_path = "schema.graphql", graphql_type = "Notification")]
-#[allow(clippy::enum_variant_names)]
 pub enum Notification {
-    IssueNotification(IssueNotificationFields),
-    ProjectNotification(ProjectNotificationFields),
-    DocumentNotification(DocumentNotificationFields),
+    IssueNotification(Box<IssueNotificationFields>),
     #[cynic(fallback)]
     Other(OtherNotificationFields),
 }
 
 #[derive(Debug, QueryFragment)]
-#[cynic(schema_path = "schema.graphql", graphql_type = "Issue")]
-pub struct NotificationIssue {
-    pub id: cynic::Id,
+#[cynic(schema_path = "schema.graphql", graphql_type = "User")]
+pub struct Actor {
+    pub display_name: String,
 }
 
 #[derive(Debug, QueryFragment)]
 #[cynic(schema_path = "schema.graphql", graphql_type = "IssueNotification")]
 pub struct IssueNotificationFields {
+    pub id: cynic::Id,
     pub title: String,
-    pub issue: NotificationIssue,
-    pub read_at: Option<DateTime>,
-    pub grouping_key: String,
-}
-
-#[derive(Debug, QueryFragment)]
-#[cynic(schema_path = "schema.graphql", graphql_type = "ProjectNotification")]
-pub struct ProjectNotificationFields {
-    pub title: String,
-    pub read_at: Option<DateTime>,
-    pub grouping_key: String,
-}
-
-#[derive(Debug, QueryFragment)]
-#[cynic(schema_path = "schema.graphql", graphql_type = "DocumentNotification")]
-pub struct DocumentNotificationFields {
-    pub title: String,
+    #[cynic(rename = "type")]
+    pub kind: String,
+    pub actor: Option<Actor>,
+    pub issue: Issue,
+    pub comment_id: Option<String>,
+    pub parent_comment_id: Option<String>,
+    pub created_at: DateTime,
     pub read_at: Option<DateTime>,
     pub grouping_key: String,
 }
@@ -80,43 +61,60 @@ pub struct DocumentNotificationFields {
 #[derive(Debug, QueryFragment)]
 #[cynic(schema_path = "schema.graphql", graphql_type = "Notification")]
 pub struct OtherNotificationFields {
+    pub id: cynic::Id,
     pub title: String,
+    #[cynic(rename = "type")]
+    pub kind: String,
+    pub actor: Option<Actor>,
+    pub created_at: DateTime,
     pub read_at: Option<DateTime>,
     pub grouping_key: String,
 }
 
-impl Notification {
-    pub fn title(&self) -> &str {
-        match self {
-            Notification::IssueNotification(n) => &n.title,
-            Notification::ProjectNotification(n) => &n.title,
-            Notification::DocumentNotification(n) => &n.title,
-            Notification::Other(n) => &n.title,
-        }
-    }
+#[derive(Debug, Clone, InputObject)]
+#[cynic(schema_path = "schema.graphql")]
+pub struct NotificationEntityInput {
+    #[cynic(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[cynic(skip_serializing_if = "Option::is_none")]
+    pub issue_id: Option<String>,
+}
 
-    pub fn is_read(&self) -> bool {
-        match self {
-            Notification::IssueNotification(n) => n.read_at.is_some(),
-            Notification::ProjectNotification(n) => n.read_at.is_some(),
-            Notification::DocumentNotification(n) => n.read_at.is_some(),
-            Notification::Other(n) => n.read_at.is_some(),
-        }
-    }
+#[derive(Debug, QueryFragment)]
+#[cynic(schema_path = "schema.graphql")]
+pub struct NotificationBatchActionPayload {
+    pub success: bool,
+}
 
-    pub fn grouping_key(&self) -> &str {
-        match self {
-            Notification::IssueNotification(n) => &n.grouping_key,
-            Notification::ProjectNotification(n) => &n.grouping_key,
-            Notification::DocumentNotification(n) => &n.grouping_key,
-            Notification::Other(n) => &n.grouping_key,
-        }
-    }
+#[derive(Debug, QueryVariables)]
+pub struct MarkReadVariables {
+    pub input: NotificationEntityInput,
+    pub read_at: DateTime,
+}
 
-    pub fn issue_id(&self) -> Option<IssueId> {
-        match self {
-            Notification::IssueNotification(n) => Some(n.issue.id.clone().into()),
-            _ => None,
-        }
-    }
+#[derive(Debug, QueryFragment)]
+#[cynic(
+    schema_path = "schema.graphql",
+    graphql_type = "Mutation",
+    variables = "MarkReadVariables"
+)]
+pub struct MarkReadMutation {
+    #[arguments(input: $input, readAt: $read_at)]
+    pub notification_mark_read_all: NotificationBatchActionPayload,
+}
+
+#[derive(Debug, QueryVariables)]
+pub struct MarkUnreadVariables {
+    pub input: NotificationEntityInput,
+}
+
+#[derive(Debug, QueryFragment)]
+#[cynic(
+    schema_path = "schema.graphql",
+    graphql_type = "Mutation",
+    variables = "MarkUnreadVariables"
+)]
+pub struct MarkUnreadMutation {
+    #[arguments(input: $input)]
+    pub notification_mark_unread_all: NotificationBatchActionPayload,
 }

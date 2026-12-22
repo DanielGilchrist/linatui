@@ -2,29 +2,29 @@
 source: tests/render.rs
 expression: "render_to_string(&mut app, 110, 26)"
 ---
-┌Assigned to me · In Progress · Inbox────┐┌DAN2-7────────────────────────────────────────────────────────────┐
-│!!! DAN2-7 In Progress Wood-fired oven r││DAN2-7  In Progress                                               ↑
-│!!! DAN-10 In Progress Sprinkle dispense││Wood-fired oven runs 40°C too hot on Friday nights                █
-│!!  DAN2-2 In Progress Delivery driver G││@dan  oven                                                        █
-│!!! DAN2-3 Todo Add gluten-free base opt││https://linear.app/dans-donuts/issue/DAN2-7/wood-fired-oven-runs-t█
-│!!  DAN-13 Todo Introduce a maple-bacon ││oo-hot                                                            █
-│!!  DAN2-5 Backlog Settle the pineapple-││                                                                  █
-│    DAN-15 Backlog Coffee pairing bundle││Symptoms                                                          █
-│                                        ││                                                                  █
-│                                        ││During the Friday rush the stone oven creeps past 480°C and bases █
-│                                        ││scorch before the cheese melts.                                   █
-│                                        ││                                                                  █
-│                                        ││• Expected: steady 430°C                                          ║
-│                                        ││• Actual: 470-480°C                                               ║
-│                                        ││• Suspect the flue damper is sticking open                        ║
-└ 1 of 7 ────────────────────────────────┘│                                                                  ║
-┌Recently viewed─────────────────────────┐│Checklist                                                         ║
-│Issues you open land here               ││                                                                  ║
-└────────────────────────────────────────┘│[x] Swap the thermocouple                                         ║
-┌Saved Views─────────────────────────────┐│[ ] Inspect the flue damper                                       ║
-│⠋  Loading…                             ││[ ] Recalibrate the PID loop                                      ║
-└────────────────────────────────────────┘│                                                                  ║
-┌Teams───────────────────────────────────┐│▌ Damper was replaced 6 months ago, should still be under         ║
-│⠋  Loading…                             ││warranty.                                                         ↓
-└────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────┘
- t show/hide   j/k scroll   C-d/C-u page   e edit   c comment   m comments   + react   o… Dan's Donuts · @dan
+╭1 Assigned │ My cycle───────────────╮╭DAN2-7 │ m Conversation 4─────────────────────────────────────────────╮
+│In Progress 3                       ││ Wood-fired oven runs 40°C too hot on Friday nights                   │
+│●‼ ◐ DAN2-7   Wood-fired oven runs …││ ◐ In Progress · ‼ Urgent · you · updated 2h ago   oven               │
+│●‼ ◐ DAN-10   Sprinkle dispenser ja…││                                                                      │
+│ ▲ ◐ DAN2-2   Delivery driver GPS p…││ ┃ dan 2h ago  Still climbing. Confirmed the flue damper is stic…  m  │
+│Todo 2                              ││                                                                      │
+│ ‼ ○ DAN2-3   Add gluten-free base …││ Symptoms                                                             │
+│ ▲ ○ DAN-13   Introduce a maple-bac…││                                                                      │
+│Backlog 2                           ││ During the Friday rush the stone oven creeps past 480°C and bases    │
+│ ▲ ◌ DAN2-5   Settle the pineapple-…││ scorch before the cheese melts.                                      │
+│   ◌ DAN-15   Coffee pairing bundle…││                                                                      │
+│                                    ││ • Expected: steady 430°C                                             │
+│                                    ││ • Actual: 470-480°C                                                  │
+│                                    ││ • Suspect the flue damper is sticking open                           │
+│                                    ││                                                                      │
+│                                    ││ Checklist                                                            │
+╰──────────────────────────────1 of 7╯│                                                                      │
+╭2 Queue─────────────────────────────╮│ [x] Swap the thermocouple                                            │
+│space on any ticket puts it here    ││ [ ] Inspect the flue damper                                          │
+╰────────────────────────────────────╯│ [ ] Recalibrate the PID loop                                         │
+╭3 Inbox +2──────────────────────────╮│                                                                      │
+│● DAN2-7    danniiee replied     10h││ ▌ Damper was replaced 6 months ago, should still be under warranty.  │
+│● DAN-10    danniiee assigned …   1d││                                                                      │
+│  DAN2-5    danniiee status ch…   2d││ See the vendor runbook for the reset steps:                          │
+╰──────────────────────────────1 of 3╯╰esc back to Assigned─────────────────────────────────────────6 more j↓╯
+ esc back to Assigned   j k scroll   m conversation   c comment                                     ? all keys

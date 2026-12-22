@@ -4,6 +4,10 @@ use super::id::{CommentId, IssueId, LabelId, ReactionId, StateId, TeamId};
 use super::scalar::{Priority, Rgb, StateType, Timestamp};
 use super::user::User;
 
+pub fn display_title(title: Option<&str>) -> &str {
+    title.unwrap_or("Untitled")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkflowState {
     pub name: String,
@@ -28,6 +32,44 @@ pub struct StateOption {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ParentIssue {
+    pub id: IssueId,
+    pub identifier: String,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SubIssue {
+    pub id: IssueId,
+    pub identifier: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub state: WorkflowState,
+    #[serde(default)]
+    pub priority: Priority,
+    #[serde(default)]
+    pub assignee: Option<User>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PullRequestState {
+    Draft,
+    Open,
+    Merged,
+    Closed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PullRequest {
+    pub title: String,
+    pub url: String,
+    #[serde(default)]
+    pub state: Option<PullRequestState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IssueSummary {
     pub id: IssueId,
     pub identifier: String,
@@ -48,6 +90,8 @@ pub struct IssueSummary {
     pub team_id: TeamId,
     #[serde(default)]
     pub updated_at: Timestamp,
+    #[serde(default)]
+    pub parent: Option<ParentIssue>,
 }
 
 impl IssueSummary {
@@ -64,6 +108,7 @@ impl IssueSummary {
             branch_name: detail.branch_name.clone(),
             team_id: detail.team_id.clone(),
             updated_at: detail.updated_at,
+            parent: detail.parent.clone(),
         }
     }
 }
@@ -125,6 +170,12 @@ pub struct IssueDetail {
     pub team_id: TeamId,
     #[serde(default)]
     pub updated_at: Timestamp,
+    #[serde(default)]
+    pub parent: Option<ParentIssue>,
+    #[serde(default)]
+    pub children: Vec<SubIssue>,
+    #[serde(default)]
+    pub pull_requests: Vec<PullRequest>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -167,10 +218,6 @@ impl IssueDetail {
         }
 
         ordered
-    }
-
-    pub fn thread_len(&self) -> usize {
-        self.threaded_comments().len()
     }
 }
 

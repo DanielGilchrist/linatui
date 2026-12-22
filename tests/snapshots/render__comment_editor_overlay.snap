@@ -2,25 +2,25 @@
 source: tests/render.rs
 expression: "render_to_string(&mut app, 90, 22)"
 ---
-┌Assigned to me 1/3──────────────┐┌DAN2-7────────────────────────────────────────────────┐
-│!!! DAN2-7 In Progress Wood-fire││DAN2-7  In Progress                                   ↑
-│!!! DAN-10 In Progress Sprinkle ││Wood-fired oven runs 40°C too hot on Friday nights    █
-│!!  DAN2-2 In Progress Delivery ││@dan  oven                                            █
-│!!! DAN2-3 Todo Add gluten-free ││https://linear.app/dans-donuts/issue/DAN2-7/wood-fired█
-│!!  DAN-13 Todo Introduce a mapl││-oven-runs-too-hot                                    █
-│!!  DAN2-5 Ba┌Comment──────────────────────────────────────────────────────┐            █
-│    DAN-15 Ba│ Checked the damper.                                         │            █
-│             │ Spring tension looks off, ordering a replacement.           │            ║
-│             │                                                             │ps past     ║
-│             │                                                             │elts.       ║
-└ 1 of 7 ─────│                                                             │            ║
-┌Recently view│                                                             │            ║
-│Issues you op│                                                             │            ║
-└─────────────│                                                             │            ║
-┌Saved Views──│                                                             │            ║
-│⠋  Loading…  └─────────────────────────────────────────────────────────────┘            ║
-└────────────────────────────────┘│                                                      ║
-┌Teams───────────────────────────┐│[x] Swap the thermocouple                             ║
-│⠋  Loading…                     ││[ ] Inspect the flue damper                           ↓
-└────────────────────────────────┘└──────────────────────────────────────────────────────┘
- C-s post   enter newline   ↑/↓/←/→ move   esc cancel                 Dan's Donuts · @dan
+╭1 Assigned │ My cycle───────────────╮╭DAN2-7 │ m Conversation 4─────────────────────────╮
+│In Progress 3                       ││ Wood-fired oven runs 40°C too hot on Friday      │
+│●‼ ◐ DAN2-7   Wood-fired oven runs …││ nights                                           │
+│●‼ ◐ DAN-10   Sprinkle dispenser ja…││ ◐ In Progress · ‼ Urgent · you · updated 2h ago  │
+│ ▲ ◐ DAN2-2   Delivery driver GPS p…││  oven                                            │
+│Todo 2                              ││                                                  │
+│ ‼ ○ DAN2-3  ┌Comment──────────────────────────────────────────────────────┐ed the…  m  │
+│ ▲ ○ DAN-13  │ Checked the damper.                                         │            │
+│Backlog 2    │ Spring tension looks off, ordering a replacement.           │            │
+│ ▲ ◌ DAN2-5  │                                                             │            │
+│   ◌ DAN-15  │                                                             │ creeps     │
+│             │                                                             │e cheese    │
+│             │                                                             │            │
+│             │                                                             │            │
+╰─────────────│                                                             │            │
+╭2 Queue──────│                                                             │            │
+│space on any └─────────────────────────────────────────────────────────────┘ open       │
+╰────────────────────────────────────╯│                                                  │
+╭3 Inbox +2──────────────────────────╮│ Checklist                                        │
+│● DAN2-7    danniiee replied     10h││                                                  │
+╰──────────────────────────────1 of 3╯╰esc back to Assigned────────────────────14 more j↓╯
+ C-s post   enter newline   ↑/↓/←/→ move   esc cancel

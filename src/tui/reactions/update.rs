@@ -3,7 +3,7 @@ use crossterm::event::KeyEvent;
 use super::{ReactionInput, Reactions};
 use crate::api::{IssueId, Reaction, ReactionTarget};
 use crate::tui::app::App;
-use crate::tui::focus::{DetailView, Direction};
+use crate::tui::focus::{Direction, Face, Focus};
 use crate::tui::message::{ApiCommand, Effect, Effects};
 use crate::tui::overlay::{Input, InputPurpose, Overlay};
 use crate::tui::status::Status;
@@ -14,12 +14,9 @@ pub(crate) fn open_reactions(app: &mut App) -> Effects {
         return Effects::default();
     };
     let detail_id = detail.id.clone();
-    let Some(view) = app.focus().detail().map(|focus| focus.view) else {
-        return Effects::default();
-    };
 
-    let selection = match view {
-        DetailView::Comments { .. } => {
+    let selection = match app.focus() {
+        Focus::Main(Face::Conversation) => {
             let Some(selected) = app.comment_cursor() else {
                 return Effects::default();
             };
@@ -30,7 +27,7 @@ pub(crate) fn open_reactions(app: &mut App) -> Effects {
                 )
             })
         }
-        DetailView::Reading { .. } => Some((
+        Focus::List | Focus::Main(Face::Ticket) => Some((
             ReactionTarget::Issue(detail.id.clone()),
             detail.reactions.clone(),
         )),

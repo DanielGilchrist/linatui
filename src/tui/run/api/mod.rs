@@ -15,6 +15,9 @@ pub(super) async fn execute(api: &dyn LinearApi, command: ApiCommand) -> Message
         ApiCommand::LoadSession => feeds::session(api).await,
         ApiCommand::LoadFeed { key, request } => feeds::feed(api, key, request).await,
         ApiCommand::LoadInboxFeed { request } => feeds::inbox(api, request).await,
+        ApiCommand::MarkNotifications { target, read } => {
+            feeds::mark_notifications(api, target, read).await
+        }
         ApiCommand::LoadCustomViews => feeds::custom_views(api).await,
         ApiCommand::LoadTeams => feeds::teams(api).await,
         ApiCommand::LoadDetail { target, reveal } => issues::detail(api, target, reveal).await,

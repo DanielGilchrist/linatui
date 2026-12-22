@@ -7,7 +7,6 @@ use crate::tui::spinner::Spinner;
 pub struct PlaceholderText {
     pub empty: &'static str,
     pub loading: &'static str,
-    pub failed: &'static str,
 }
 
 pub fn placeholder(
@@ -16,9 +15,10 @@ pub fn placeholder(
     spinner: Spinner,
 ) -> Line<'static> {
     match status {
-        Some(CacheStatus::Failed(_)) => {
-            Line::from(Span::styled(text.failed.to_string(), theme::error()))
-        }
+        Some(CacheStatus::Failed(reason)) => Line::from(Span::styled(
+            format!("{reason}  ·  r to retry"),
+            theme::error(),
+        )),
         Some(CacheStatus::Ready) => Line::from(Span::styled(text.empty.to_string(), theme::dim())),
         None | Some(CacheStatus::Idle | CacheStatus::Loading | CacheStatus::Revalidating) => {
             Line::from(Span::styled(
@@ -37,7 +37,6 @@ mod tests {
         PlaceholderText {
             empty: "nothing here",
             loading: "Loading…",
-            failed: "failed  ·  r to retry",
         }
     }
 
@@ -49,13 +48,13 @@ mod tests {
     }
 
     #[test]
-    fn failed_shows_the_failed_text_in_error_style() -> Result<(), &'static str> {
+    fn failed_shows_the_reason_in_error_style() -> Result<(), &'static str> {
         let line = placeholder(
             Some(CacheStatus::Failed("boom".into())),
             texts(),
             Spinner::default(),
         );
-        assert_eq!(content(&line), "failed  ·  r to retry");
+        assert_eq!(content(&line), "boom  ·  r to retry");
         assert_eq!(line.spans.first().ok_or("no spans")?.style, theme::error());
 
         Ok(())

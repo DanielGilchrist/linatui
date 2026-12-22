@@ -42,3 +42,4 @@ id!(ViewId);
 id!(StateId);
 id!(ReactionId);
 id!(LabelId);
+id!(NotificationId);

@@ -1,5 +1,6 @@
 mod credential;
 mod custom_view;
+mod filter;
 mod id;
 mod image;
 mod issue;
@@ -13,6 +14,7 @@ mod user;
 
 pub use credential::*;
 pub use custom_view::*;
+pub use filter::*;
 pub use id::*;
 pub use image::*;
 pub use issue::*;

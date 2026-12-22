@@ -1,43 +1,17 @@
-pub mod detail;
 pub mod footer;
-pub mod my_work;
-pub mod recent;
-pub mod saved_views;
-pub mod teams;
-pub mod view;
+pub mod main_pane;
+pub mod panels;
 
-use ratatui::text::Line;
+use ratatui::widgets::{Block, BorderType, Padding};
 
-use super::widgets::{placeholder, PlaceholderText};
-use crate::api::IssueSummary;
-use crate::tui::cache::CacheStatus;
-use crate::tui::feed::Feed;
-use crate::tui::spinner::Spinner;
+use super::theme::Emphasis;
 
-pub(super) const LOADING_TEXT: &str = "Loading…";
-pub(super) const LOAD_FAILED_TEXT: &str = "Failed to load  ·  r to retry";
-
-#[derive(Clone, Copy)]
-#[must_use = "write this back to app.ui.viewport"]
-pub struct Viewport(pub usize);
-
-pub(super) fn feed_count(feed: Option<&Feed<IssueSummary>>) -> Option<usize> {
-    feed.filter(|feed| !feed.items().is_empty())
-        .map(|feed| feed.items().len())
+pub(crate) fn frame_block(emphasis: Emphasis) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(emphasis.border())
 }
 
-pub(super) fn feed_truncated(feed: Option<&Feed<IssueSummary>>) -> bool {
-    feed.is_some_and(|feed| feed.truncated())
-}
-
-pub(super) fn feed_placeholder(status: Option<CacheStatus>, spinner: Spinner) -> Line<'static> {
-    placeholder(
-        status,
-        PlaceholderText {
-            empty: "No issues in this view",
-            loading: LOADING_TEXT,
-            failed: LOAD_FAILED_TEXT,
-        },
-        spinner,
-    )
+pub(crate) fn padded_block(emphasis: Emphasis) -> Block<'static> {
+    frame_block(emphasis).padding(Padding::horizontal(1))
 }

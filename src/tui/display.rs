@@ -1,20 +1,4 @@
-use crate::api::{IssueSummary, Priority, StateType};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GroupBy {
-    None,
-    Status,
-    Priority,
-    Assignee,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortBy {
-    Manual,
-    Priority,
-    Title,
-    Updated,
-}
+use crate::api::{GroupBy, IssueSummary, Order, OrderDirection, Priority, SortBy, StateType};
 
 impl GroupBy {
     pub fn next(self) -> Self {
@@ -22,7 +6,8 @@ impl GroupBy {
             GroupBy::None => GroupBy::Status,
             GroupBy::Status => GroupBy::Priority,
             GroupBy::Priority => GroupBy::Assignee,
-            GroupBy::Assignee => GroupBy::None,
+            GroupBy::Assignee => GroupBy::Parent,
+            GroupBy::Parent => GroupBy::None,
         }
     }
 
@@ -32,24 +17,9 @@ impl GroupBy {
             GroupBy::Status => "status",
             GroupBy::Priority => "priority",
             GroupBy::Assignee => "assignee",
+            GroupBy::Parent => "parent",
         }
     }
-
-    pub fn omitted_column(self) -> Option<Column> {
-        match self {
-            GroupBy::Priority => Some(Column::Priority),
-            GroupBy::Status => Some(Column::State),
-            GroupBy::Assignee => Some(Column::Assignee),
-            GroupBy::None => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Column {
-    Priority,
-    State,
-    Assignee,
 }
 
 impl SortBy {
@@ -64,54 +34,11 @@ impl SortBy {
 
     pub fn label(self) -> &'static str {
         match self {
-            SortBy::Manual => "manual",
+            SortBy::Manual => "as listed",
             SortBy::Priority => "priority",
             SortBy::Title => "title",
             SortBy::Updated => "updated",
         }
-    }
-}
-
-/// How an issue list is presented: which dimension it is grouped by and how each
-/// group is sorted. New display options gain their home here rather than as loose
-/// fields elsewhere.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Display {
-    pub group: GroupBy,
-    pub sort: SortBy,
-}
-
-impl Display {
-    pub fn new() -> Self {
-        Self {
-            group: GroupBy::Status,
-            sort: SortBy::Manual,
-        }
-    }
-
-    pub fn cycle_group(&mut self) {
-        self.group = self.group.next();
-    }
-
-    pub fn cycle_sort(&mut self) {
-        self.sort = self.sort.next();
-    }
-
-    pub fn arrange(&self, issues: &[IssueSummary]) -> Vec<Group> {
-        arrange(issues, self.group, self.sort)
-    }
-
-    pub fn order(&self, issues: &[IssueSummary]) -> Vec<usize> {
-        self.arrange(issues)
-            .into_iter()
-            .flat_map(|group| group.indices)
-            .collect()
-    }
-}
-
-impl Default for Display {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -123,10 +50,10 @@ pub struct Group {
 
 /// Bucket issue indices into display groups (ordered) and sort within each group.
 /// The concatenation of every group's indices is the flat display order.
-pub fn arrange(issues: &[IssueSummary], group: GroupBy, sort: SortBy) -> Vec<Group> {
+pub fn arrange(issues: &[IssueSummary], group: GroupBy, order: Order) -> Vec<Group> {
     let mut groups = bucket(issues, group);
     for group in &mut groups {
-        sort_indices(&mut group.indices, issues, sort);
+        sort_indices(&mut group.indices, issues, order);
     }
     groups
 }
@@ -209,24 +136,59 @@ fn bucket(issues: &[IssueSummary], group: GroupBy) -> Vec<Group> {
                 })
                 .collect()
         }
+        GroupBy::Parent => {
+            let mut buckets: Vec<(Option<String>, Vec<usize>)> = Vec::new();
+            for (index, issue) in issues.iter().enumerate() {
+                let name = issue
+                    .parent
+                    .as_ref()
+                    .map(|parent| parent.title.clone().unwrap_or(parent.identifier.clone()));
+
+                match buckets.iter_mut().find(|(existing, _)| *existing == name) {
+                    Some((_, indices)) => indices.push(index),
+                    None => buckets.push((name, vec![index])),
+                }
+            }
+            buckets.sort_by_key(|(name, _)| (name.is_none(), name.clone()));
+            buckets
+                .into_iter()
+                .map(|(name, indices)| Group {
+                    label: Some(name.unwrap_or_else(|| "No parent".into())),
+                    indices,
+                })
+                .collect()
+        }
     }
 }
 
-fn sort_indices(indices: &mut [usize], issues: &[IssueSummary], sort: SortBy) {
-    match sort {
-        SortBy::Manual => {}
-        SortBy::Priority => indices
-            .sort_by_key(|&index| issues.get(index).map(|issue| priority_rank(issue.priority))),
-        SortBy::Title => indices.sort_by_key(|&index| {
-            issues
-                .get(index)
-                .and_then(|issue| issue.title.as_deref())
-                .unwrap_or_default()
-                .to_lowercase()
-        }),
-        SortBy::Updated => indices.sort_by_key(|&index| {
-            std::cmp::Reverse(issues.get(index).map(|issue| issue.updated_at))
-        }),
+fn sort_indices(indices: &mut [usize], issues: &[IssueSummary], order: Order) {
+    let direction = match order {
+        Order::Listed => return,
+        Order::Priority(direction) => {
+            indices.sort_by_key(|&index| issues.get(index).map(|issue| issue.priority.rank()));
+            direction
+        }
+        Order::Title => {
+            indices.sort_by_key(|&index| {
+                issues
+                    .get(index)
+                    .and_then(|issue| issue.title.as_deref())
+                    .unwrap_or_default()
+                    .to_lowercase()
+            });
+            OrderDirection::Usual
+        }
+        Order::Updated(direction) => {
+            indices.sort_by_key(|&index| {
+                std::cmp::Reverse(issues.get(index).map(|issue| issue.updated_at))
+            });
+            direction
+        }
+    };
+
+    match direction {
+        OrderDirection::Usual => {}
+        OrderDirection::Reversed => indices.reverse(),
     }
 }
 
@@ -238,13 +200,6 @@ fn status_rank(state_type: StateType) -> u8 {
         StateType::Backlog => 3,
         StateType::Completed => 4,
         StateType::Cancelled => 5,
-    }
-}
-
-fn priority_rank(priority: Priority) -> u8 {
-    match priority {
-        Priority::None => u8::MAX,
-        other => u8::from(other),
     }
 }
 
@@ -269,6 +224,7 @@ mod tests {
             branch_name: String::new(),
             team_id: TeamId::default(),
             updated_at: crate::api::Timestamp::default(),
+            parent: None,
         }
     }
 
@@ -285,7 +241,7 @@ mod tests {
             issue("A", "Todo", StateType::Unstarted, Priority::Low),
             issue("B", "Done", StateType::Completed, Priority::Urgent),
         ];
-        let groups = arrange(&issues, GroupBy::None, SortBy::Manual);
+        let groups = arrange(&issues, GroupBy::None, Order::Listed);
         assert_eq!(groups.len(), 1);
         let first = groups.first().ok_or("no groups")?;
         assert_eq!(first.label, None);
@@ -302,7 +258,7 @@ mod tests {
             issue("C", "Todo", StateType::Unstarted, Priority::None),
             issue("D", "In Progress", StateType::Started, Priority::None),
         ];
-        let groups = arrange(&issues, GroupBy::Status, SortBy::Manual);
+        let groups = arrange(&issues, GroupBy::Status, Order::Listed);
         assert_eq!(
             labels(&groups),
             vec![
@@ -324,7 +280,11 @@ mod tests {
             issue("B", "Todo", StateType::Unstarted, Priority::Urgent),
             issue("C", "Todo", StateType::Unstarted, Priority::Medium),
         ];
-        let groups = arrange(&issues, GroupBy::None, SortBy::Priority);
+        let groups = arrange(
+            &issues,
+            GroupBy::None,
+            Order::Priority(OrderDirection::Usual),
+        );
         // B (urgent), C (medium), A (none)
         let first = groups.first().ok_or("no groups")?;
         assert_eq!(first.indices, vec![1, 2, 0]);
@@ -338,8 +298,29 @@ mod tests {
             issue("A", "Todo", StateType::Unstarted, Priority::Urgent),
             issue("B", "Todo", StateType::Unstarted, Priority::Low),
         ];
-        let groups = arrange(&issues, GroupBy::Priority, SortBy::Manual);
+        let groups = arrange(&issues, GroupBy::Priority, Order::Listed);
         assert_eq!(labels(&groups), vec![(Some("Urgent"), 1), (Some("Low"), 1)]);
+    }
+
+    #[test]
+    fn updated_sort_is_newest_first_unless_reversed() -> Result<(), Box<dyn std::error::Error>> {
+        let at = |identifier: &str, seconds| {
+            let mut issue = issue(identifier, "Todo", StateType::Unstarted, Priority::None);
+            issue.updated_at = crate::api::Timestamp::from_epoch(seconds);
+            issue
+        };
+        let issues = [at("A-1", 200), at("A-2", 300), at("A-3", 100)];
+        let order_of = |direction| {
+            arrange(&issues, GroupBy::None, Order::Updated(direction))
+                .first()
+                .map(|group| group.indices.clone())
+                .ok_or("a group")
+        };
+
+        assert_eq!(order_of(OrderDirection::Usual)?, [1, 0, 2]);
+        assert_eq!(order_of(OrderDirection::Reversed)?, [2, 0, 1]);
+
+        Ok(())
     }
 
     #[test]
@@ -348,28 +329,11 @@ mod tests {
             issue("banana", "Todo", StateType::Unstarted, Priority::None),
             issue("Apple", "Todo", StateType::Unstarted, Priority::None),
         ];
-        let groups = arrange(&issues, GroupBy::None, SortBy::Title);
+        let groups = arrange(&issues, GroupBy::None, Order::Title);
         let first = groups.first().ok_or("no groups")?;
         assert_eq!(first.indices, vec![1, 0]);
 
         Ok(())
-    }
-
-    #[test]
-    fn display_cycles_group_and_sort_and_orders_flat() {
-        let mut display = Display::new();
-        assert_eq!(display.group, GroupBy::Status);
-        assert_eq!(display.sort, SortBy::Manual);
-        display.cycle_group();
-        display.cycle_sort();
-        assert_eq!(display.group, GroupBy::Priority);
-        assert_eq!(display.sort, SortBy::Priority);
-
-        let issues = vec![
-            issue("A", "Todo", StateType::Unstarted, Priority::Low),
-            issue("B", "Todo", StateType::Unstarted, Priority::Urgent),
-        ];
-        assert_eq!(display.order(&issues), vec![1, 0]);
     }
 
     #[test]
@@ -386,7 +350,7 @@ mod tests {
             issue("B", "Todo", StateType::Unstarted, Priority::None),
             with_assignee,
         ];
-        let groups = arrange(&issues, GroupBy::Assignee, SortBy::Manual);
+        let groups = arrange(&issues, GroupBy::Assignee, Order::Listed);
         assert_eq!(
             labels(&groups),
             vec![(Some("sam"), 1), (Some("Unassigned"), 1)]

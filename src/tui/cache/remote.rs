@@ -42,6 +42,10 @@ impl<T> Remote<T> {
         Remote::Ready { value, fetched_at }
     }
 
+    pub fn stale(value: T, fetched_at: Timestamp) -> Self {
+        Remote::Stale { value, fetched_at }
+    }
+
     pub fn value(&self) -> Option<&T> {
         match self {
             Remote::Ready { value, .. }
@@ -114,17 +118,15 @@ impl<T> Remote<T> {
             return Access::Skip;
         }
 
-        if matches!(self, Remote::Stale { .. }) {
-            return Access::Revalidate;
+        if self.value().is_none() {
+            return Access::Load;
         }
 
-        match self.value() {
-            None => Access::Load,
-            Some(_) => match policy.classify(now.seconds_since(self.fetched_at())) {
-                Age::Fresh => Access::Skip,
-                Age::Stale => Access::Revalidate,
-                Age::Cold => Access::Bust,
-            },
+        match policy.classify(now.seconds_since(self.fetched_at())) {
+            Age::Cold => Access::Bust,
+            Age::Stale => Access::Revalidate,
+            Age::Fresh if matches!(self, Remote::Stale { .. }) => Access::Revalidate,
+            Age::Fresh => Access::Skip,
         }
     }
 
@@ -184,7 +186,7 @@ impl<T> Remote<T> {
     pub fn cancel(&mut self) {
         *self = match std::mem::take(self) {
             Remote::Loading => Remote::Missing,
-            Remote::Revalidating { value, fetched_at } => Remote::Ready { value, fetched_at },
+            Remote::Revalidating { value, fetched_at } => Remote::Stale { value, fetched_at },
             Remote::Missing => Remote::Missing,
             Remote::Ready { value, fetched_at } => Remote::Ready { value, fetched_at },
             Remote::Stale { value, fetched_at } => Remote::Stale { value, fetched_at },

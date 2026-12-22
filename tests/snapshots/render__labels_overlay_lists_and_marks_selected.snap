@@ -2,23 +2,23 @@
 source: tests/render.rs
 expression: "render_to_string(&mut app, 100, 20)"
 ---
-┌Assigned to me · In Progress · Inbox┐┌DAN2-7──────────────────────────────────────────────────────┐
-│!!! DAN2-7 In Progress Wood-fired ov││DAN2-7  In Progress                                         ↑
-│!!! DAN-10 In Progress ┌Labels────────────────────────────────────────────┐Friday nights          █
-│!!  DAN2-2 In Progress │search: type to search                            │                       █
-│!!! DAN2-3 Todo Add glu│✓ ● oven                                          │DAN2-7/wood-fired-oven-█
-│!!  DAN-13 Todo Introdu│  ● bug                                           │                       █
-│!!  DAN2-5 Backlog Sett│                                                  │                       █
-│    DAN-15 Backlog Coff│                                                  │                       ║
-│                       │                                                  │                       ║
-└ 1 of 7 ───────────────│                                                  │ creeps past 480°C and ║
-┌Recently viewed────────│                                                  │                       ║
-│Issues you open land he│                                                  │                       ║
-└───────────────────────│                                                  │                       ║
-┌Saved Views────────────│                                                  │                       ║
-│⠋  Loading…            │                                                  │ open                  ║
-└───────────────────────│                                                  │                       ║
-┌Teams──────────────────│                                                  │                       ║
-│⠋  Loading…            └──────────────────────────────────────────────────┘                       ↓
-└────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
- type search   space toggle   enter submit   esc cancel                         Dan's Donuts · @dan
+╭1 Assigned │ My cycle───────────────╮╭DAN2-7 │ m Conversation 4───────────────────────────────────╮
+│In Progress 3                       ││ Wood-fired oven runs 40°C too hot on Friday nights         │
+│●‼ ◐ DAN2-7   Wood-fire┌Labels────────────────────────────────────────────┐ated 2h ago   oven     │
+│●‼ ◐ DAN-10   Sprinkle │search: type to search                            │                       │
+│ ▲ ◐ DAN2-2   Delivery │✓ ● oven                                          │med the flue damp…  m  │
+│Todo 2                 │  ● bug                                           │                       │
+│ ‼ ○ DAN2-3   Add glute│                                                  │                       │
+│ ▲ ○ DAN-13   Introduce│                                                  │                       │
+│Backlog 2              │                                                  │n creeps past 480°C    │
+│ ▲ ◌ DAN2-5   Settle th│                                                  │elts.                  │
+│   ◌ DAN-15   Coffee pa│                                                  │                       │
+│                       │                                                  │                       │
+╰───────────────────────│                                                  │                       │
+╭2 Queue────────────────│                                                  │g open                 │
+│space on any ticket put│                                                  │                       │
+╰───────────────────────│                                                  │                       │
+╭3 Inbox +2─────────────│                                                  │                       │
+│● DAN2-7    danniiee re└──────────────────────────────────────────────────┘                       │
+╰──────────────────────────────1 of 3╯╰esc back to Assigned──────────────────────────────13 more j↓╯
+ type search   space toggle   enter submit   esc cancel

@@ -2,19 +2,19 @@
 source: tests/render.rs
 expression: "render_to_string(&mut app, 110, 16)"
 ---
-┌Assigned to me · In Progress · Inbox────┐┌DAN2-7────────────────────────────────────────────────────────────┐
-│!!! DAN2-7 In Progress Wood-fired oven r││DAN2-7  In Progress  Urgent                                       │
-│!!! DAN-10 In Progress Sprinkle dispense││Wood-fired oven runs 40°C too hot on Friday nights                │
-│!!  DAN2-2 In Progress Delivery driver G││@dan  oven                                                        │
-│!!! DAN2-3 Todo Add gluten-free base opt││https://linear.app/dans-donuts/issue/DAN2-7                       │
-└ 1 of 7 ────────────────────────────────┘│                                                                  │
-┌Recently viewed─────────────────────────┐│Press enter to load the description and comments                  │
-│Issues you open land here               ││                                                                  │
-└────────────────────────────────────────┘│                                                                  │
-┌Saved Views─────────────────────────────┐│                                                                  │
-│⠋  Loading…                             ││                                                                  │
-└────────────────────────────────────────┘│                                                                  │
-┌Teams───────────────────────────────────┐│                                                                  │
-│⠋  Loading…                             ││                                                                  │
-└────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────┘
- j move   ] view   tab panel   1-9 jump   enter open   o browser   y yank   / find   z z… Dan's Donuts · @dan
+╭1 [ Assigned │ My cycle ]───────────╮╭enter DAN2-7 │ m Conversation 4───────────────────────────────────────╮
+│In Progress 3                       ││ Wood-fired oven runs 40°C too hot on Friday nights                   │
+│●‼ ◐ DAN2-7   Wood-fired oven runs …││ ◐ In Progress · ‼ Urgent · you · updated 2h ago   oven               │
+│●‼ ◐ DAN-10   Sprinkle dispenser ja…││                                                                      │
+│ ▲ ◐ DAN2-2   Delivery driver GPS p…││ ┃ dan 2h ago  Still climbing. Confirmed the flue damper is stic…  m  │
+│Todo 2                              ││                                                                      │
+│ ‼ ○ DAN2-3   Add gluten-free base …││ Symptoms                                                             │
+│ ▲ ○ DAN-13   Introduce a maple-bac…││                                                                      │
+╰──────────────────────────────1 of 7╯│ During the Friday rush the stone oven creeps past 480°C and bases    │
+╭2 Queue─────────────────────────────╮│ scorch before the cheese melts.                                      │
+│space on any ticket puts it here    ││                                                                      │
+╰────────────────────────────────────╯│ • Expected: steady 430°C                                             │
+╭3 Inbox +2──────────────────────────╮│ • Actual: 470-480°C                                                  │
+│● DAN2-7    danniiee replied     10h││ • Suspect the flue damper is sticking open                           │
+╰──────────────────────────────1 of 3╯╰────────────────────────────────────────────────────────────16 more J↓╯
+ enter read   space queue   m conversation   e edit status, priority…                               ? all keys

@@ -1,13 +1,11 @@
 use linear_tui::api::fixture::FixtureClient;
-use linear_tui::api::prelude::*;
 use linear_tui::api::{Credential, Timestamp};
 use linear_tui::store::Account;
 use linear_tui::tui::app::App;
-use linear_tui::tui::cache::Remote;
-use linear_tui::tui::feed::{Feed, FeedKey};
 use linear_tui::tui::render::theme::{self, ColourMode};
 use linear_tui::tui::render_styled_to_string;
-use linear_tui::tui::view::ViewKind;
+use linear_tui::tui::run::settle;
+use linear_tui::tui::update::{initial_commands, show_current};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -23,15 +21,10 @@ async fn monochrome_app(client: &FixtureClient) -> TestResult<App> {
     assert!(app.session.activate("ws"));
 
     app.now = Timestamp::from("2026-07-16T21:00:00Z");
-    app.workspace.session = Remote::ready(client.session().await?, app.now);
-    app.ui.view_state.select(Some(0));
-
-    if let ViewKind::Issues(filter) = &app.active_view().kind {
-        let page = client.issues(&filter.clone(), None).await?;
-        app.workspace
-            .feeds
-            .insert(FeedKey::Issues(filter.clone()), Feed::ready(page, app.now));
-    }
+    let commands = initial_commands(&mut app);
+    settle(&mut app, client, commands.into()).await;
+    let shown = show_current(&mut app);
+    settle(&mut app, client, shown).await;
 
     Ok(app)
 }

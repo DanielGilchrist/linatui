@@ -7,7 +7,93 @@
   },
   "org_name": "Dan's Donuts",
   "org_url_key": "dans-donuts",
-  "notifications": [],
+  "notifications": [
+    {
+      "id": "00000000-0000-4000-8000-000000000101",
+      "title": "Wood-fired oven runs 40°C too hot on Friday nights",
+      "what": "ash commented",
+      "issue": {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "identifier": "DAN2-7",
+        "title": "Wood-fired oven runs 40°C too hot on Friday nights",
+        "state": {
+          "name": "In Progress",
+          "type": "started"
+        },
+        "priority": 1,
+        "assignee": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "name": "Ash Ketchum",
+          "display_name": "ash",
+          "is_me": true
+        },
+        "labels": [],
+        "updated_at": "2026-07-17T10:00:00.000Z"
+      },
+      "comment_id": "c1",
+      "created_at": "2026-07-17T22:10:20.980Z",
+      "is_read": false,
+      "grouping_key": "DAN2-7"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000102",
+      "title": "Introduce a maple-bacon donut for the winter menu",
+      "what": "misty assigned you",
+      "issue": {
+        "id": "00000000-0000-4000-8000-000000000039",
+        "identifier": "DAN-13",
+        "title": "Introduce a maple-bacon donut for the winter menu",
+        "state": {
+          "name": "Todo",
+          "type": "unstarted"
+        },
+        "priority": 2,
+        "assignee": {
+          "id": "00000000-0000-4000-8000-0000000000a1",
+          "name": "Misty",
+          "display_name": "misty"
+        },
+        "labels": [],
+        "parent": {
+          "id": "00000000-0000-4000-8000-000000000094",
+          "identifier": "DAN-10",
+          "title": "Sprinkle dispenser jams during the morning rush"
+        },
+        "updated_at": "2026-07-17T10:00:00.000Z"
+      },
+      "comment_id": null,
+      "created_at": "2026-07-16T09:00:00.000Z",
+      "is_read": false,
+      "grouping_key": "DAN-13"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000103",
+      "title": "Sprinkle dispenser jams during the morning rush",
+      "what": "misty @you",
+      "issue": {
+        "id": "00000000-0000-4000-8000-000000000094",
+        "identifier": "DAN-10",
+        "title": "Sprinkle dispenser jams during the morning rush",
+        "state": {
+          "name": "In Progress",
+          "type": "started"
+        },
+        "priority": 1,
+        "assignee": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "name": "Ash Ketchum",
+          "display_name": "ash",
+          "is_me": true
+        },
+        "labels": [],
+        "updated_at": "2026-07-17T10:00:00.000Z"
+      },
+      "comment_id": null,
+      "created_at": "2026-07-15T09:00:00.000Z",
+      "is_read": true,
+      "grouping_key": "DAN-10"
+    }
+  ],
   "issues": [
     {
       "id": "00000000-0000-4000-8000-000000000004",
@@ -19,12 +105,13 @@
       },
       "priority": 1,
       "assignee": {
-        "id": "",
-        "name": "",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
         "display_name": "ash",
-        "is_me": false
+        "is_me": true
       },
-      "labels": []
+      "labels": [],
+      "updated_at": "2026-07-17T10:00:00.000Z"
     },
     {
       "id": "00000000-0000-4000-8000-000000000007",
@@ -36,12 +123,13 @@
       },
       "priority": 0,
       "assignee": {
-        "id": "",
-        "name": "",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
         "display_name": "ash",
-        "is_me": false
+        "is_me": true
       },
-      "labels": []
+      "labels": [],
+      "updated_at": "2026-07-17T10:00:00.000Z"
     },
     {
       "id": "00000000-0000-4000-8000-000000000025",
@@ -53,12 +141,18 @@
       },
       "priority": 3,
       "assignee": {
-        "id": "",
-        "name": "",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
         "display_name": "ash",
-        "is_me": false
+        "is_me": true
       },
-      "labels": []
+      "labels": [],
+      "parent": {
+        "id": "00000000-0000-4000-8000-000000000094",
+        "identifier": "DAN-10",
+        "title": "Sprinkle dispenser jams during the morning rush"
+      },
+      "updated_at": "2026-07-17T10:00:00.000Z"
     },
     {
       "id": "00000000-0000-4000-8000-000000000039",
@@ -70,29 +164,40 @@
       },
       "priority": 2,
       "assignee": {
-        "id": "",
-        "name": "",
-        "display_name": "ash",
-        "is_me": false
+        "id": "00000000-0000-4000-8000-0000000000a1",
+        "name": "Misty",
+        "display_name": "misty"
       },
-      "labels": []
+      "labels": [],
+      "parent": {
+        "id": "00000000-0000-4000-8000-000000000094",
+        "identifier": "DAN-10",
+        "title": "Sprinkle dispenser jams during the morning rush"
+      },
+      "updated_at": "2026-07-17T10:00:00.000Z"
     },
     {
       "id": "00000000-0000-4000-8000-000000000052",
       "identifier": "DAN-12",
       "title": "Loyalty app: 'buy 10 get 1 free' counter resets randomly",
       "state": {
-        "name": "Todo",
-        "type": "unstarted"
+        "name": "Done",
+        "type": "completed"
       },
       "priority": 1,
       "assignee": {
-        "id": "",
-        "name": "",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
         "display_name": "ash",
-        "is_me": false
+        "is_me": true
       },
-      "labels": []
+      "labels": [],
+      "parent": {
+        "id": "00000000-0000-4000-8000-000000000094",
+        "identifier": "DAN-10",
+        "title": "Sprinkle dispenser jams during the morning rush"
+      },
+      "updated_at": "2026-07-17T10:00:00.000Z"
     },
     {
       "id": "00000000-0000-4000-8000-000000000054",
@@ -104,12 +209,18 @@
       },
       "priority": 2,
       "assignee": {
-        "id": "",
-        "name": "",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
         "display_name": "ash",
-        "is_me": false
+        "is_me": true
       },
-      "labels": []
+      "labels": [],
+      "parent": {
+        "id": "00000000-0000-4000-8000-000000000094",
+        "identifier": "DAN-10",
+        "title": "Sprinkle dispenser jams during the morning rush"
+      },
+      "updated_at": "2026-07-17T10:00:00.000Z"
     },
     {
       "id": "00000000-0000-4000-8000-000000000094",
@@ -121,12 +232,13 @@
       },
       "priority": 1,
       "assignee": {
-        "id": "",
-        "name": "",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
         "display_name": "ash",
-        "is_me": false
+        "is_me": true
       },
-      "labels": []
+      "labels": [],
+      "updated_at": "2026-07-17T10:00:00.000Z"
     },
     {
       "id": "00000000-0000-4000-8000-000000000133",
@@ -138,12 +250,13 @@
       },
       "priority": 0,
       "assignee": {
-        "id": "",
-        "name": "",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
         "display_name": "ash",
-        "is_me": false
+        "is_me": true
       },
-      "labels": []
+      "labels": [],
+      "updated_at": "2026-07-17T10:00:00.000Z"
     },
     {
       "id": "00000000-0000-4000-8000-000000000143",
@@ -155,12 +268,13 @@
       },
       "priority": 2,
       "assignee": {
-        "id": "",
-        "name": "",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
         "display_name": "ash",
-        "is_me": false
+        "is_me": true
       },
-      "labels": []
+      "labels": [],
+      "updated_at": "2026-07-17T10:00:00.000Z"
     },
     {
       "id": "00000000-0000-4000-8000-000000000150",
@@ -172,12 +286,13 @@
       },
       "priority": 3,
       "assignee": {
-        "id": "",
-        "name": "",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
         "display_name": "ash",
-        "is_me": false
+        "is_me": true
       },
-      "labels": []
+      "labels": [],
+      "updated_at": "2026-07-17T10:00:00.000Z"
     },
     {
       "id": "00000000-0000-4000-8000-000000000151",
@@ -189,12 +304,13 @@
       },
       "priority": 1,
       "assignee": {
-        "id": "",
-        "name": "",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
         "display_name": "ash",
-        "is_me": false
+        "is_me": true
       },
-      "labels": []
+      "labels": [],
+      "updated_at": "2026-07-17T10:00:00.000Z"
     },
     {
       "id": "00000000-0000-4000-8000-000000000175",
@@ -206,12 +322,13 @@
       },
       "priority": 2,
       "assignee": {
-        "id": "",
-        "name": "",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
         "display_name": "ash",
-        "is_me": false
+        "is_me": true
       },
-      "labels": []
+      "labels": [],
+      "updated_at": "2026-07-17T10:00:00.000Z"
     }
   ],
   "details": [
@@ -227,10 +344,10 @@
       },
       "priority": 1,
       "assignee": {
-        "id": "",
-        "name": "",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
         "display_name": "ash",
-        "is_me": false
+        "is_me": true
       },
       "labels": [],
       "comments": [
@@ -254,13 +371,15 @@
               "emoji": "eggplant",
               "mine": false
             }
-          ]
+          ],
+          "id": "c0"
         },
         {
           "author": "ash",
           "body": "Swapped the thermocouple this morning. Will watch it tonight.",
           "created_at": "2026-07-17T22:10:20.980Z",
-          "reactions": []
+          "reactions": [],
+          "id": "c1"
         }
       ],
       "reactions": [
@@ -274,7 +393,15 @@
           "emoji": "rocket",
           "mine": false
         }
-      ]
+      ],
+      "pull_requests": [
+        {
+          "title": "[DAN2-7] Replace the flue damper",
+          "url": "https://github.com/dans-donuts/oven/pull/7",
+          "state": "open"
+        }
+      ],
+      "updated_at": "2026-07-17T10:00:00.000Z"
     },
     {
       "id": "00000000-0000-4000-8000-000000000007",
@@ -288,13 +415,14 @@
       },
       "priority": 0,
       "assignee": {
-        "id": "",
-        "name": "",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
         "display_name": "ash",
-        "is_me": false
+        "is_me": true
       },
       "labels": [],
-      "comments": []
+      "comments": [],
+      "updated_at": "2026-07-17T10:00:00.000Z"
     },
     {
       "id": "00000000-0000-4000-8000-000000000025",
@@ -308,13 +436,19 @@
       },
       "priority": 3,
       "assignee": {
-        "id": "",
-        "name": "",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
         "display_name": "ash",
-        "is_me": false
+        "is_me": true
       },
       "labels": [],
-      "comments": []
+      "comments": [],
+      "parent": {
+        "id": "00000000-0000-4000-8000-000000000094",
+        "identifier": "DAN-10",
+        "title": "Sprinkle dispenser jams during the morning rush"
+      },
+      "updated_at": "2026-07-17T10:00:00.000Z"
     },
     {
       "id": "00000000-0000-4000-8000-000000000039",
@@ -328,13 +462,18 @@
       },
       "priority": 2,
       "assignee": {
-        "id": "",
-        "name": "",
-        "display_name": "ash",
-        "is_me": false
+        "id": "00000000-0000-4000-8000-0000000000a1",
+        "name": "Misty",
+        "display_name": "misty"
       },
       "labels": [],
-      "comments": []
+      "comments": [],
+      "parent": {
+        "id": "00000000-0000-4000-8000-000000000094",
+        "identifier": "DAN-10",
+        "title": "Sprinkle dispenser jams during the morning rush"
+      },
+      "updated_at": "2026-07-17T10:00:00.000Z"
     },
     {
       "id": "00000000-0000-4000-8000-000000000052",
@@ -343,18 +482,201 @@
       "description": "Customers report their stamp count dropping to zero after an app update. Investigate the sync logic and add a server-side source of truth.",
       "url": "https://linear.app/dans-donuts/issue/DAN-12/loyalty-app-buy-10-get-1-free-counter-resets-randomly",
       "state": {
-        "name": "Todo",
-        "type": "unstarted"
+        "name": "Done",
+        "type": "completed"
       },
       "priority": 1,
       "assignee": {
-        "id": "",
-        "name": "",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
         "display_name": "ash",
-        "is_me": false
+        "is_me": true
       },
       "labels": [],
-      "comments": []
+      "comments": [],
+      "parent": {
+        "id": "00000000-0000-4000-8000-000000000094",
+        "identifier": "DAN-10",
+        "title": "Sprinkle dispenser jams during the morning rush"
+      },
+      "updated_at": "2026-07-17T10:00:00.000Z"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000094",
+      "identifier": "DAN-10",
+      "title": "Sprinkle dispenser jams during the morning rush",
+      "state": {
+        "name": "In Progress",
+        "type": "started"
+      },
+      "priority": 1,
+      "assignee": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Ash Ketchum",
+        "display_name": "ash",
+        "is_me": true
+      },
+      "labels": [],
+      "description": "The dispenser jams once the hopper drops below a third. Seen most mornings, see DAN2-7 for the oven side of the same shift.",
+      "comments": [
+        {
+          "id": "c10",
+          "author": "misty",
+          "body": "Can you look at the hopper sensor first?",
+          "created_at": "2026-07-15T09:00:00.000Z"
+        }
+      ],
+      "reactions": [],
+      "children": [
+        {
+          "id": "00000000-0000-4000-8000-000000000054",
+          "identifier": "DAN-11",
+          "title": "Glaze cracks when donuts cool too fast",
+          "state": {
+            "name": "In Progress",
+            "type": "started"
+          },
+          "priority": 2,
+          "assignee": {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "name": "Ash Ketchum",
+            "display_name": "ash",
+            "is_me": true
+          }
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000052",
+          "identifier": "DAN-12",
+          "title": "Loyalty app: 'buy 10 get 1 free' counter resets randomly",
+          "state": {
+            "name": "Done",
+            "type": "completed"
+          },
+          "priority": 1,
+          "assignee": {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "name": "Ash Ketchum",
+            "display_name": "ash",
+            "is_me": true
+          }
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000039",
+          "identifier": "DAN-13",
+          "title": "Introduce a maple-bacon donut for the winter menu",
+          "state": {
+            "name": "Todo",
+            "type": "unstarted"
+          },
+          "priority": 2,
+          "assignee": {
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "name": "Misty",
+            "display_name": "misty"
+          }
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000025",
+          "identifier": "DAN-14",
+          "title": "Old-fashioned donuts coming out too dense",
+          "state": {
+            "name": "Backlog",
+            "type": "backlog"
+          },
+          "priority": 3,
+          "assignee": {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "name": "Ash Ketchum",
+            "display_name": "ash",
+            "is_me": true
+          }
+        }
+      ],
+      "url": "https://linear.app/dans-donuts/issue/DAN-10",
+      "updated_at": "2026-07-17T10:00:00.000Z"
     }
-  ]
+  ],
+  "saved_views": [
+    {
+      "id": "00000000-0000-4000-8000-0000000000b1",
+      "name": "Kitchen bugs",
+      "slug": "0b1c2d3e4f5a"
+    }
+  ],
+  "saved_view_issues": {
+    "00000000-0000-4000-8000-0000000000b1": [
+      {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "identifier": "DAN2-7",
+        "title": "Wood-fired oven runs 40°C too hot on Friday nights",
+        "state": {
+          "name": "In Progress",
+          "type": "started"
+        },
+        "priority": 1,
+        "assignee": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "name": "Ash Ketchum",
+          "display_name": "ash",
+          "is_me": true
+        },
+        "labels": [],
+        "updated_at": "2026-07-17T10:00:00.000Z"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000150",
+        "identifier": "DAN2-4",
+        "title": "Garlic bread sells out by 6pm every weekend",
+        "state": {
+          "name": "Todo",
+          "type": "unstarted"
+        },
+        "priority": 3,
+        "assignee": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "name": "Ash Ketchum",
+          "display_name": "ash",
+          "is_me": true
+        },
+        "labels": [],
+        "updated_at": "2026-07-17T10:00:00.000Z"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000143",
+        "identifier": "DAN2-5",
+        "title": "Settle the pineapple-on-pizza debate once and for all",
+        "state": {
+          "name": "Backlog",
+          "type": "backlog"
+        },
+        "priority": 2,
+        "assignee": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "name": "Ash Ketchum",
+          "display_name": "ash",
+          "is_me": true
+        },
+        "labels": [],
+        "updated_at": "2026-07-17T10:00:00.000Z"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000133",
+        "identifier": "DAN2-6",
+        "title": "Margherita margins down after the cheese price hike",
+        "state": {
+          "name": "Backlog",
+          "type": "backlog"
+        },
+        "priority": 0,
+        "assignee": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "name": "Ash Ketchum",
+          "display_name": "ash",
+          "is_me": true
+        },
+        "labels": [],
+        "updated_at": "2026-07-17T10:00:00.000Z"
+      }
+    ]
+  }
 }

@@ -1,7 +1,5 @@
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::api::IssueSummary;
-
 pub fn width(text: &str) -> usize {
     UnicodeWidthStr::width(text)
 }
@@ -35,12 +33,11 @@ pub fn fit(text: &str, max_width: usize) -> String {
     output
 }
 
-pub fn id_column_width(issues: &[IssueSummary]) -> usize {
-    issues
-        .iter()
-        .map(|issue| width(&issue.identifier))
-        .max()
-        .unwrap_or(0)
+pub fn column(text: &str, columns: usize) -> String {
+    let fitted = fit(text, columns);
+    let gap = columns.saturating_sub(width(&fitted));
+
+    format!("{fitted}{}", " ".repeat(gap))
 }
 
 #[cfg(test)]

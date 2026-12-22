@@ -1,11 +1,10 @@
 mod update;
 
 pub(crate) use update::{
-    access_active, access_feed, access_focused_panel, commit_custom_views, commit_feed,
-    commit_inbox, commit_teams, feed_keep_id, force_feed, load_more, load_more_for_focus,
-    prefetch_selected_view, reload, revalidate_focus,
+    access_all, access_here, access_source, access_visible, commit_custom_views, commit_feed,
+    commit_inbox, commit_teams, load_more_here, poll, reload,
 };
-pub use update::{initial_commands, restore_feeds};
+pub use update::{initial_commands, restore_feeds, window_focused};
 
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -13,10 +12,12 @@ use std::hash::Hash;
 use serde::{Deserialize, Serialize};
 
 use super::cache::{Access, Cache, CacheStatus, Phase, RefreshPolicy, Remote, Stale};
-use crate::api::{Cursor, IssueFilter, IssueId, IssueSummary, Page, Timestamp, ViewId};
+use crate::api::{
+    Cursor, IssueFilter, IssueId, IssueSummary, NotificationId, Page, Timestamp, ViewId,
+};
 
-pub const FEED_REFRESH: RefreshPolicy = RefreshPolicy::new(60, 30 * 60);
-pub const INBOX_REFRESH: RefreshPolicy = RefreshPolicy::new(30, 15 * 60);
+pub const FEED_REFRESH: RefreshPolicy = RefreshPolicy::new(60, STALE_HORIZON);
+pub const INBOX_REFRESH: RefreshPolicy = RefreshPolicy::new(30, STALE_HORIZON);
 pub const STALE_HORIZON: i64 = 7 * 24 * 60 * 60;
 pub const PREFETCH_MARGIN: usize = 10;
 
@@ -93,6 +94,7 @@ impl Pagination {
 pub struct Feed<T> {
     page: Remote<Vec<T>>,
     pagination: Pagination,
+    extended: bool,
 }
 
 impl<T> Default for Feed<T> {
@@ -100,6 +102,7 @@ impl<T> Default for Feed<T> {
         Self {
             page: Remote::default(),
             pagination: Pagination::Complete,
+            extended: false,
         }
     }
 }
@@ -109,22 +112,37 @@ impl<T: HasId> Feed<T> {
         Self {
             pagination: Pagination::from_next(page.next),
             page: Remote::ready(page.items, now),
+            extended: false,
         }
     }
 
     pub fn restored(items: Vec<T>, truncated: bool, fetched_at: Timestamp) -> Self {
+        let (page, pagination) = if truncated {
+            (
+                Remote::stale(items, fetched_at),
+                Pagination::TruncatedRestored,
+            )
+        } else {
+            (Remote::ready(items, fetched_at), Pagination::Complete)
+        };
+
         Self {
-            page: Remote::ready(items, fetched_at),
-            pagination: if truncated {
-                Pagination::TruncatedRestored
-            } else {
-                Pagination::Complete
-            },
+            page,
+            pagination,
+            extended: false,
         }
     }
 
     pub fn items(&self) -> &[T] {
         self.page.value().map_or(&[], Vec::as_slice)
+    }
+
+    pub fn items_mut(&mut self) -> &mut [T] {
+        self.page.value_mut().map_or(&mut [], Vec::as_mut_slice)
+    }
+
+    pub fn extended(&self) -> bool {
+        self.extended
     }
 
     pub fn status(&self) -> CacheStatus {
@@ -195,6 +213,7 @@ impl<T: HasId> Feed<T> {
             FeedRequest::Refresh => {
                 self.pagination = Pagination::from_next(page.next);
                 self.page.set(page.items, now);
+                self.extended = false;
 
                 true
             }
@@ -214,6 +233,7 @@ impl<T: HasId> Feed<T> {
                     );
                 }
                 self.pagination = Pagination::from_next(page.next);
+                self.extended = true;
 
                 true
             }
@@ -246,10 +266,10 @@ impl HasId for IssueSummary {
 }
 
 impl HasId for crate::api::NotificationItem {
-    type Id = String;
+    type Id = NotificationId;
 
-    fn feed_id(&self) -> &String {
-        &self.grouping_key
+    fn feed_id(&self) -> &NotificationId {
+        &self.id
     }
 }
 
@@ -258,15 +278,6 @@ pub enum FeedKey {
     Issues(IssueFilter),
     View(ViewId),
     Search(String),
-}
-
-impl FeedKey {
-    pub fn is_search(&self) -> bool {
-        match self {
-            FeedKey::Search(_) => true,
-            FeedKey::Issues(_) | FeedKey::View(_) => false,
-        }
-    }
 }
 
 pub type FeedStore = Cache<FeedKey, Feed<IssueSummary>>;
@@ -427,6 +438,29 @@ mod tests {
         assert!(feed.truncated());
         assert!(feed.next().is_none());
         assert!(!feed.can_load_more());
+    }
+
+    #[test]
+    fn a_cancelled_reload_of_a_truncated_restore_is_still_due() {
+        let mut feed = Feed::restored(vec![Item("a".to_string())], true, at(10));
+        assert_eq!(feed.access(at(10), &FEED_REFRESH), Access::Revalidate);
+
+        feed.begin(&FeedRequest::Refresh);
+        feed.cancel();
+
+        assert_eq!(feed.access(at(10), &FEED_REFRESH), Access::Revalidate);
+    }
+
+    #[test]
+    fn a_truncated_restore_from_long_ago_is_dropped() {
+        let mut feed = Feed::restored(vec![Item("a".to_string())], true, at(10));
+        let much_later = at(30 * 24 * 60 * 60);
+
+        assert_eq!(feed.access(much_later, &FEED_REFRESH), Access::Bust);
+
+        feed.begin_access(much_later, &FEED_REFRESH);
+
+        assert!(feed.items().is_empty());
     }
 
     #[test]

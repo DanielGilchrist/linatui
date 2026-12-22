@@ -3,18 +3,13 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
+use crossterm::event::{KeyCode, KeyEvent};
 use linear_tui::api::prelude::*;
-use linear_tui::api::{self, fixture::FixtureClient, Client, Credential, IssueRef};
-use linear_tui::store::StateDir;
+use linear_tui::api::{self, fixture::FixtureClient, Client, Credential};
+use linear_tui::store::{Account, StateDir};
 use linear_tui::tui::render::theme::ColourMode;
 use linear_tui::tui::run::Bootstrap;
-use linear_tui::tui::{
-    self,
-    app::App,
-    feed::{Feed, FeedKey},
-    focus::{DetailFocus, LeftPanel, Origin},
-    view::ViewKind,
-};
+use linear_tui::tui::{self, app::App, panels::Source};
 use ratatui_image::picker::Picker;
 
 const API_KEY_VARIABLE: &str = "LINEAR_API_KEY";
@@ -40,16 +35,19 @@ struct RenderArgs {
     #[arg(long)]
     fixture: Option<PathBuf>,
 
-    #[arg(long, default_value = "assigned")]
-    view: String,
+    #[arg(
+        long,
+        help = "What to show: inbox, queue, a ticket, a view or a filter"
+    )]
+    show: Option<String>,
 
-    #[arg(long)]
-    detail: Option<String>,
+    #[arg(long, help = "Keys to press first, such as \"jj enter m\"")]
+    keys: Option<String>,
 
-    #[arg(long, default_value_t = 110)]
+    #[arg(long, default_value_t = 160)]
     width: u16,
 
-    #[arg(long, default_value_t = 32)]
+    #[arg(long, default_value_t = 44)]
     height: u16,
 }
 
@@ -196,47 +194,59 @@ async fn headless_render(args: RenderArgs) -> Result<()> {
     };
 
     let mut app = App::new();
-    if let Ok(session) = api.session().await {
-        app.workspace.session.set(session, app.now);
+    let session = api.session().await?;
+    app.session.upsert_account(Account {
+        workspace_key: session.org_url_key.clone(),
+        org_name: session.org_name,
+        credential: Credential::PersonalKey(String::new()),
+    });
+    anyhow::ensure!(
+        app.session.activate(&session.org_url_key),
+        "The fixture's workspace can't be opened"
+    );
+
+    let commands = tui::update::initial_commands(&mut app);
+    tui::run::settle(&mut app, api.as_ref(), commands.into()).await;
+
+    if let Some(show) = &args.show {
+        let source = Source::parse(show)?;
+        app.workspace.panels.peek(source);
     }
 
-    let index = view_index(&args.view);
-    app.ui.view_state.select(Some(index));
+    show_settled(&mut app, api.as_ref()).await;
 
-    match &app.active_view().kind {
-        ViewKind::Issues(filter) => {
-            let key = FeedKey::Issues(filter.clone());
-            let page = api.issues(&filter.clone(), None).await?;
+    let mut output = tui::render_to_string(&mut app, args.width, args.height);
 
-            app.workspace.feeds.insert(key, Feed::ready(page, app.now));
-        }
-        ViewKind::Inbox => {
-            let page = api.notifications(None).await?;
-            app.workspace.inbox = Feed::ready(page, app.now);
-        }
+    for key in presses(args.keys.as_deref().unwrap_or_default()) {
+        let commands = tui::update::handle_key(&mut app, key);
+        tui::run::settle(&mut app, api.as_ref(), commands).await;
+        show_settled(&mut app, api.as_ref()).await;
+        output = tui::render_to_string(&mut app, args.width, args.height);
     }
 
-    if let Some(reference) = &args.detail {
-        if let Some(detail) = api.issue_detail(&IssueRef::parse(reference)).await? {
-            app.open_detail_focus(DetailFocus::reading(
-                detail.id.clone(),
-                Origin::Panel(LeftPanel::MyWork),
-            ));
-            app.workspace.set_detail(detail, app.now);
-        }
-    }
-
-    let output = tui::render_to_string(&mut app, args.width, args.height);
     print!("{output}");
     Ok(())
 }
 
-fn view_index(name: &str) -> usize {
-    match name {
-        "progress" | "in-progress" => 1,
-        "inbox" => 2,
-        _ => 0,
-    }
+async fn show_settled(app: &mut App, api: &dyn LinearApi) {
+    let listed = tui::update::show_current(app);
+    tui::run::settle(app, api, listed).await;
+
+    let shown = tui::update::show_current(app);
+    tui::run::settle(app, api, shown).await;
+}
+
+fn presses(keys: &str) -> Vec<KeyEvent> {
+    keys.split_whitespace()
+        .flat_map(|word| match word {
+            "enter" => vec![KeyCode::Enter],
+            "esc" => vec![KeyCode::Esc],
+            "tab" => vec![KeyCode::Tab],
+            "space" => vec![KeyCode::Char(' ')],
+            word => word.chars().map(KeyCode::Char).collect(),
+        })
+        .map(KeyEvent::from)
+        .collect()
 }
 
 async fn record(api_key: &str, args: RecordArgs) -> Result<()> {
@@ -261,9 +271,11 @@ async fn record(api_key: &str, args: RecordArgs) -> Result<()> {
     }
 
     let mut saved_view_issues = std::collections::HashMap::new();
+    let mut saved_view_preferences = std::collections::HashMap::new();
     for view in &saved_views {
-        let page = client.custom_view_issues(&view.id, None).await?;
-        saved_view_issues.insert(view.id.clone(), page.items);
+        let loaded = client.custom_view_issues(&view.id, None).await?;
+        saved_view_issues.insert(view.id.clone(), loaded.page.items);
+        saved_view_preferences.insert(view.id.clone(), loaded.preferences);
     }
 
     let fixture = Fixture {
@@ -274,6 +286,7 @@ async fn record(api_key: &str, args: RecordArgs) -> Result<()> {
         saved_views,
         issues,
         saved_view_issues,
+        saved_view_preferences,
         details,
     };
 

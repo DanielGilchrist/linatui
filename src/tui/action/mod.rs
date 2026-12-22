@@ -1,11 +1,9 @@
 mod bindings;
-mod hints;
+mod guide;
 mod keymap;
 mod keys;
-mod menus;
 
 pub use bindings::*;
-pub use hints::*;
+pub use guide::*;
 pub use keymap::*;
 pub use keys::*;
-pub use menus::*;

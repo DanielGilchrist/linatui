@@ -1,37 +1,8 @@
 use cynic::{QueryFragment, QueryVariables};
 
-use super::scalars::DateTime;
+use super::my_issues::{IssueLabelConnection, ParentIssue, Team, User, WorkflowState};
+use super::scalars::{DateTime, JsonObject};
 use super::schema;
-
-#[derive(Debug, Clone, QueryFragment)]
-#[cynic(schema_path = "schema.graphql")]
-pub struct WorkflowState {
-    pub name: String,
-    #[cynic(rename = "type")]
-    pub state_type: String,
-}
-
-#[derive(Debug, Clone, QueryFragment)]
-#[cynic(schema_path = "schema.graphql")]
-pub struct User {
-    pub display_name: String,
-    pub is_me: bool,
-}
-
-#[derive(Debug, Clone, QueryFragment)]
-#[cynic(schema_path = "schema.graphql")]
-pub struct IssueLabel {
-    pub id: cynic::Id,
-    pub name: String,
-    #[cynic(rename = "color")]
-    pub colour: String,
-}
-
-#[derive(Debug, Clone, QueryFragment)]
-#[cynic(schema_path = "schema.graphql")]
-pub struct IssueLabelConnection {
-    pub nodes: Vec<IssueLabel>,
-}
 
 #[derive(Debug, Clone, QueryFragment)]
 #[cynic(schema_path = "schema.graphql", graphql_type = "Comment")]
@@ -71,9 +42,34 @@ pub struct CommentConnection {
 }
 
 #[derive(Debug, Clone, QueryFragment)]
-#[cynic(schema_path = "schema.graphql")]
-pub struct Team {
+#[cynic(schema_path = "schema.graphql", graphql_type = "Issue")]
+pub struct ChildIssue {
     pub id: cynic::Id,
+    pub identifier: String,
+    pub title: Option<String>,
+    pub priority: f64,
+    pub state: WorkflowState,
+    pub assignee: Option<User>,
+}
+
+#[derive(Debug, Clone, QueryFragment)]
+#[cynic(schema_path = "schema.graphql", graphql_type = "IssueConnection")]
+pub struct ChildIssueConnection {
+    pub nodes: Vec<ChildIssue>,
+}
+
+#[derive(Debug, Clone, QueryFragment)]
+#[cynic(schema_path = "schema.graphql")]
+pub struct Attachment {
+    pub title: String,
+    pub url: String,
+    pub metadata: JsonObject,
+}
+
+#[derive(Debug, Clone, QueryFragment)]
+#[cynic(schema_path = "schema.graphql")]
+pub struct AttachmentConnection {
+    pub nodes: Vec<Attachment>,
 }
 
 #[derive(Debug, Clone, QueryFragment)]
@@ -93,6 +89,11 @@ pub struct Issue {
     pub labels: IssueLabelConnection,
     pub comments: CommentConnection,
     pub reactions: Vec<Reaction>,
+    pub parent: Option<ParentIssue>,
+    #[arguments(first: 50)]
+    pub children: ChildIssueConnection,
+    #[arguments(first: 20)]
+    pub attachments: AttachmentConnection,
 }
 
 #[derive(Debug, QueryFragment)]

@@ -5,8 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use crossterm::event::{Event as CrosstermEvent, EventStream, KeyEventKind};
-use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
+use crossterm::event::{
+    DisableFocusChange, EnableFocusChange, Event as CrosstermEvent, EventStream, KeyEventKind,
+};
+use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen};
 use futures::StreamExt;
 use ratatui::{backend::CrosstermBackend, Terminal};
 use session::{
@@ -25,6 +27,7 @@ use crate::tui::message::{
     ApiCommand, Commands, Effect, EncodeImage, FailureTarget, ImageCommand, ImageFailure, Message,
     PlatformCommand, RequestError, RuntimeCommand, StoreCommand,
 };
+use crate::tui::panels::update as panels;
 use crate::tui::platform::Platform;
 use crate::tui::render::image::EncodeFailure;
 use crate::tui::{images, render, update};
@@ -80,8 +83,6 @@ pub async fn run(
     state: StateDir,
 ) -> Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel::<(Lane, Message)>();
-    let mut events = EventStream::new();
-    let mut ticker = tokio::time::interval(Duration::from_millis(120));
     let platform = Platform::host();
 
     let loaded = crate::store::load_accounts(&state);
@@ -115,9 +116,7 @@ pub async fn run(
             );
         }
         (Some(conn), Bootstrap::Saved | Bootstrap::FirstRun { .. }) => {
-            if let Some(cache) = crate::store::load_feeds(&rt.state, &conn.namespace) {
-                update::restore_feeds(app, cache);
-            }
+            restore_workspace(app, &rt.state, &conn.namespace);
 
             for effect in update::initial_commands(app) {
                 run_effect(&mut rt, effect);
@@ -134,35 +133,63 @@ pub async fn run(
         }
     }
 
+    crossterm::execute!(terminal.backend_mut(), EnableFocusChange)?;
+    let outcome = watch(terminal, app, &mut rt, &mut rx).await;
+    let _ = crossterm::execute!(terminal.backend_mut(), DisableFocusChange);
+
+    save_memory(app, &rt);
+
+    outcome
+}
+
+async fn watch(
+    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    app: &mut App,
+    rt: &mut Runtime,
+    rx: &mut UnboundedReceiver<(Lane, Message)>,
+) -> Result<()> {
+    let mut events = EventStream::new();
+    let mut ticker = tokio::time::interval(Duration::from_millis(120));
+
+    app.follow_selection();
     draw(terminal, app)?;
     let encodes = images::after_render(app);
-    run_commands(&mut rt, app, encodes);
+    run_commands(rt, app, encodes);
 
     loop {
-        match next_event(&mut events, &mut rx, &mut ticker).await {
+        let commands = match next_event(&mut events, rx, &mut ticker).await {
             Event::Closed => break,
             Event::Ignored => continue,
             Event::Tick(now) => {
                 let redraw = update::tick(app, now);
-
                 let commands = app.maybe_refresh_token();
-                if commands.is_empty() && redraw == Redraw::Skipped {
+                let due = update::due(app);
+
+                if commands.is_empty() && due.is_empty() && redraw == Redraw::Skipped {
                     continue;
                 }
-                run_commands(&mut rt, app, commands);
+
+                run_commands(rt, app, due.into());
+                commands
             }
-            Event::Resize => {}
-            Event::Input(key) => {
-                let commands = update::handle_key(app, key);
-                run_commands(&mut rt, app, commands);
-            }
+            Event::Resize => Commands::default(),
+            Event::WindowFocused(focused) => update::window_focused(app, focused).into(),
+            Event::Input(key) => update::handle_key(app, key),
             Event::Message { lane, message } => {
                 if is_stale(lane, rt.generation) {
                     continue;
                 }
-                let commands = update::apply(app, message);
-                run_commands(&mut rt, app, commands);
+
+                update::apply(app, *message)
             }
+        };
+
+        if let Commands::Runtime(RuntimeCommand::EditSetup) = commands {
+            drop(events);
+            edit_setup(terminal, app, rt)?;
+            events = EventStream::new();
+        } else {
+            run_commands(rt, app, commands);
         }
 
         if app.should_quit {
@@ -171,10 +198,91 @@ pub async fn run(
 
         draw(terminal, app)?;
         let encodes = images::after_render(app);
-        run_commands(&mut rt, app, encodes);
+        run_commands(rt, app, encodes);
     }
 
     Ok(())
+}
+
+fn restore_workspace(app: &mut App, state: &StateDir, namespace: &str) {
+    let setup = crate::store::load_setup(state, namespace);
+    let complaint = setup.as_ref().err().cloned();
+    let memory = crate::store::load_memory(state, namespace);
+    app.workspace.panels.restore(setup, memory, app.now);
+
+    if let Some(cache) = crate::store::load_feeds(state, namespace) {
+        update::restore_feeds(app, cache);
+    }
+
+    if let Some(complaint) = complaint {
+        panels::report_unreadable(app, complaint);
+    }
+}
+
+fn save_memory(app: &mut App, rt: &Runtime) {
+    if let (Some(conn), Some(memory)) = (&rt.conn, app.workspace.panels.take_unsaved()) {
+        let _ = crate::store::save_memory(&rt.state, &conn.namespace, &memory);
+    }
+}
+
+fn edit_setup(
+    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    app: &mut App,
+    rt: &mut Runtime,
+) -> Result<()> {
+    let Some(namespace) = rt.conn.as_ref().map(|conn| conn.namespace.clone()) else {
+        settle_disconnected_store(rt);
+        return Ok(());
+    };
+    let path = rt.state.setup(&namespace);
+
+    if !path.exists() {
+        let setup = app.workspace.panels.setup();
+
+        if let Err(error) = crate::store::save_setup(&rt.state, &namespace, setup) {
+            let _ = rt.tx.send((Lane::Host, ephemeral_failure(error)));
+            return Ok(());
+        }
+    }
+
+    crossterm::execute!(terminal.backend_mut(), DisableFocusChange)?;
+    ratatui::restore();
+    let edited = rt.platform.edit(&path);
+    crossterm::terminal::enable_raw_mode()?;
+    crossterm::execute!(
+        terminal.backend_mut(),
+        EnterAlternateScreen,
+        EnableFocusChange
+    )?;
+    let area = terminal.size()?.into();
+    terminal.resize(area)?;
+
+    if let Err(error) = edited {
+        let _ = rt
+            .tx
+            .send((Lane::Host, ephemeral_failure(error.to_string())));
+        return Ok(());
+    }
+
+    let setup = crate::store::load_setup(&rt.state, &namespace);
+    let commands = panels::reload_setup(app, setup);
+    app.follow_selection();
+    run_commands(rt, app, commands.into());
+
+    Ok(())
+}
+
+pub async fn settle(app: &mut App, api: &dyn LinearApi, commands: Commands) {
+    let mut waiting = vec![commands];
+
+    while let Some(Commands::Effects(effects)) = waiting.pop() {
+        for effect in effects {
+            if let Effect::Api(command) = effect {
+                let message = api::execute(api, command).await;
+                waiting.push(update::apply(app, message));
+            }
+        }
+    }
 }
 
 fn is_stale(lane: Lane, generation: Generation) -> bool {
@@ -191,7 +299,7 @@ async fn next_event(
 ) -> Event {
     tokio::select! {
         polled = events.next() => classify(polled),
-        Some((lane, message)) = rx.recv() => Event::Message { lane, message },
+        Some((lane, message)) = rx.recv() => Event::Message { lane, message: Box::new(message) },
         _ = ticker.tick() => Event::Tick(Timestamp::now()),
     }
 }
@@ -240,6 +348,7 @@ fn run_runtime(rt: &mut Runtime, app: &mut App, command: RuntimeCommand) {
         RuntimeCommand::RefreshToken { workspace_key } => refresh_token(rt, app, workspace_key),
         RuntimeCommand::Reconnect => reconnect(rt, app),
         RuntimeCommand::BeginLogin => begin_login(rt),
+        RuntimeCommand::EditSetup => {}
     }
 }
 
@@ -257,6 +366,8 @@ fn classify(polled: Option<std::io::Result<CrosstermEvent>>) -> Event {
         None => Event::Closed,
         Some(Ok(CrosstermEvent::Key(key))) if key.kind == KeyEventKind::Press => Event::Input(key),
         Some(Ok(CrosstermEvent::Resize(..))) => Event::Resize,
+        Some(Ok(CrosstermEvent::FocusGained)) => Event::WindowFocused(true),
+        Some(Ok(CrosstermEvent::FocusLost)) => Event::WindowFocused(false),
         Some(_) => Event::Ignored,
     }
 }
@@ -286,6 +397,24 @@ fn dispatch_api(conn: &Connection, lane: Lane, tx: &Tx, command: ApiCommand) {
 }
 
 fn dispatch_store(state: &StateDir, namespace: &str, tx: &Tx, lane: Lane, command: StoreCommand) {
+    let saved = match &command {
+        StoreCommand::SaveSetup(setup) => crate::store::save_setup(state, namespace, setup),
+        StoreCommand::SaveMemory(memory) => crate::store::save_memory(state, namespace, memory),
+        _ => return dispatch_slow_store(state, namespace, tx, lane, command),
+    };
+
+    if let Err(error) = saved {
+        let _ = tx.send((lane, ephemeral_failure(error)));
+    }
+}
+
+fn dispatch_slow_store(
+    state: &StateDir,
+    namespace: &str,
+    tx: &Tx,
+    lane: Lane,
+    command: StoreCommand,
+) {
     let tx = tx.clone();
     let state = state.clone();
     let namespace = namespace.to_string();
@@ -307,6 +436,7 @@ fn dispatch_store(state: &StateDir, namespace: &str, tx: &Tx, lane: Lane, comman
                 crate::store::save_recent(&state, &namespace, &[]);
                 Some(Message::RecentCleared)
             }
+            StoreCommand::SaveSetup(_) | StoreCommand::SaveMemory(_) => None,
         };
 
         if let Some(message) = message {
@@ -432,6 +562,7 @@ mod tests {
     use crate::store::Account;
     use crate::tui::accounts::CheckOutcome;
     use crate::tui::feed::{Feed, FeedKey};
+    use crate::tui::message::FeedPayload;
     use tempfile::TempDir;
 
     type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -496,14 +627,15 @@ mod tests {
             branch_name: String::new(),
             team_id: crate::api::TeamId::from_raw("t"),
             updated_at: Timestamp::from_epoch(1_000),
+            parent: None,
         }
     }
 
     fn feed_reply(key: &FeedKey, id: &str) -> Message {
+        let page = crate::api::Page::single(vec![issue(id)]);
         Message::FeedLoaded {
-            key: key.clone(),
             request: crate::tui::feed::FeedRequest::Refresh,
-            page: crate::api::Page::single(vec![issue(id)]),
+            feed: FeedPayload::for_key(key.clone(), page),
         }
     }
 
@@ -609,7 +741,10 @@ mod tests {
     fn a_workspace_reply_from_before_a_switch_is_dropped() -> TestResult {
         let (mut rt, _rx, _dir) = offline_runtime()?;
         let mut app = App::new();
-        let key = app.active_feed_key().ok_or("an active feed")?;
+        let key = app
+            .workspace
+            .feed_key(&app.here().show)
+            .ok_or("an active feed")?;
         let before_switch = rt.lane();
 
         deliver(&mut rt, &mut app, before_switch, feed_reply(&key, "i1"));
@@ -668,7 +803,10 @@ mod tests {
         app.session.upsert_account(account("b"));
         assert!(app.session.activate("a"));
 
-        let key = app.active_feed_key().ok_or("an active feed")?;
+        let key = app
+            .workspace
+            .feed_key(&app.here().show)
+            .ok_or("an active feed")?;
         app.workspace.feeds.insert(
             key.clone(),
             Feed::ready(Page::single(vec![issue("i1")]), app.now),
@@ -701,7 +839,10 @@ mod tests {
         app.session.upsert_account(account("incoming"));
         assert!(app.session.activate("outgoing"));
 
-        let key = app.active_feed_key().ok_or("an active feed")?;
+        let key = app
+            .workspace
+            .feed_key(&app.here().show)
+            .ok_or("an active feed")?;
         app.workspace
             .feeds
             .insert(key, Feed::ready(Page::single(vec![issue("i1")]), app.now));

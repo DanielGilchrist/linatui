@@ -2,23 +2,23 @@
 source: tests/render.rs
 expression: "render_to_string(&mut app, 100, 20)"
 ---
-┌Assigned to me · In Progress · Inbox┐┌DAN2-7──────────────────────────────────────────────────────┐
-│!!! DAN2-7 In Progress Wood-fired ov││DAN2-7  In Progress                                         ↑
-│!!! DAN-10 In Progress Sprinkle disp││Wood-fired oven runs 40°C too hot on Friday nights          █
-│!!  DAN2-2 In Progress Delivery driv││@dan  oven                                                  █
-│!!! DAN2-3 Todo Add gluten-free base││https://linear.app/dans-donuts/issue/DAN2-7/wood-fired-oven-█
-│!!  DAN-13 Todo Introduce a┌Assign  DAN2-7  ·  a──────────────────────┐                           █
-│!!  DAN2-5 Backlog Settle t│dan  you                                  │                           █
-│    DAN-15 Backlog Coffee p│sam                                       │                           ║
-│                           │alex                                      │                           ║
-└ 1 of 7 ───────────────────│danniiee                                  │oven creeps past 480°C and ║
-┌Recently viewed────────────│charlieh                                  │lts.                       ║
-│Issues you open land here  │                                          │                           ║
-└───────────────────────────│                                          │                           ║
-┌Saved Views────────────────│                                          │                           ║
-│⠋  Loading…                │                                          │king open                  ║
-└───────────────────────────└ 1 of 5 ──────────────────────────────────┘                           ║
-┌Teams───────────────────────────────┐│Checklist                                                   ║
-│⠋  Loading…                         ││                                                            ↓
-└────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
- j move   enter select   / search   esc cancel                                  Dan's Donuts · @dan
+╭1 Assigned │ My cycle───────────────╮╭DAN2-7 │ m Conversation 4───────────────────────────────────╮
+│In Progress 3                       ││ Wood-fired oven runs 40°C too hot on Friday nights         │
+│●‼ ◐ DAN2-7   Wood-fired oven runs …││ ◐ In Progress · ‼ Urgent · you · updated 2h ago   oven     │
+│●‼ ◐ DAN-10   Sprinkle dispenser ja…││                                                            │
+│ ▲ ◐ DAN2-2   Delivery driver GPS p…││ ┃ dan 2h ago  Still climbing. Confirmed the flue damp…  m  │
+│Todo 2                     ╭Assign  DAN2-7  ·  a──────────────────────╮                           │
+│ ‼ ○ DAN2-3   Add gluten-fr│dan  you                                  │                           │
+│ ▲ ○ DAN-13   Introduce a m│sam                                       │                           │
+│Backlog 2                  │alex                                      │ oven creeps past 480°C    │
+│ ▲ ◌ DAN2-5   Settle the pi│danniiee                                  │se melts.                  │
+│   ◌ DAN-15   Coffee pairin│charlieh                                  │                           │
+│                           │                                          │                           │
+╰───────────────────────────│                                          │                           │
+╭2 Queue────────────────────│                                          │cking open                 │
+│space on any ticket puts it│                                          │                           │
+╰───────────────────────────╰ 1 of 5 ──────────────────────────────────╯                           │
+╭3 Inbox +2──────────────────────────╮│                                                            │
+│● DAN2-7    danniiee replied     10h││ [x] Swap the thermocouple                                  │
+╰──────────────────────────────1 of 3╯╰esc back to Assigned──────────────────────────────13 more j↓╯
+ j move   enter select   / search   esc cancel

@@ -114,7 +114,7 @@ pub enum Hint<A: 'static> {
     },
 }
 
-fn key_symbol(code: KeyCode) -> String {
+pub fn key_symbol(code: KeyCode) -> String {
     match code {
         KeyCode::Char(' ') => "space".into(),
         KeyCode::Char(c) => c.to_string(),

@@ -1,26 +1,26 @@
 use super::{Feed, FeedKey, FeedRequest, HasId, FEED_REFRESH, INBOX_REFRESH, PREFETCH_MARGIN};
-use crate::api::{IssueId, IssueSummary, NotificationItem, Page, SavedView, Team};
+use crate::api::{IssueFilter, IssueId, IssueSummary, NotificationItem, Page, SavedView, Team};
+use crate::tui::accounts::AuthState;
 use crate::tui::app::App;
 use crate::tui::cache::RefreshPolicy;
-use crate::tui::focus::{Focus, LeftPanel, Reveal};
+use crate::tui::focus::Reveal;
 use crate::tui::message::{ApiCommand, Commands, Effect, Effects, StoreCommand};
-use crate::tui::saved_views::ViewSurface;
-use crate::tui::update::nav::{clamp_selection, reselect_view};
+use crate::tui::message::{FeedParts, FeedPayload};
+use crate::tui::panels::Source;
 
-const TEAMS_REFRESH: RefreshPolicy = RefreshPolicy::new(60 * 60, 24 * 60 * 60);
+const TEAMS_REFRESH: RefreshPolicy = RefreshPolicy::new(60 * 60, super::STALE_HORIZON);
+const POLL_FOCUSED: i64 = 2 * 60;
+const POLL_UNFOCUSED: i64 = 10 * 60;
+const POLL_ON_RETURN: i64 = 30;
 
 pub fn initial_commands(app: &mut App) -> Effects {
-    app.workspace.saved_views.views.begin();
-
     let mut commands = access_session(app);
 
-    commands.extend([
-        Effect::Store(StoreCommand::LoadRecent),
-        Effect::Api(ApiCommand::LoadCustomViews),
-    ]);
-
+    commands.extend([Effect::Store(StoreCommand::LoadRecent)]);
+    commands.extend(load_custom_views(app));
     commands.extend(access_teams(app));
-    commands.extend(access_active(app));
+    commands.extend(access_all(app));
+    app.ui.polled_at = app.now;
 
     commands
 }
@@ -32,35 +32,25 @@ pub fn restore_feeds(app: &mut App, cache: crate::store::PersistedCache) {
         });
     }
 
+    for (view, preferences) in cache.view_preferences {
+        app.workspace
+            .view_preferences
+            .entry(view)
+            .or_insert(preferences);
+    }
+
     if app.workspace.inbox.needs_initial_load() {
         if let Some(persisted) = cache.inbox {
             app.workspace.inbox =
                 Feed::restored(persisted.items, persisted.truncated, persisted.fetched_at);
         }
     }
-}
 
-fn selected_view_key(app: &App) -> Option<FeedKey> {
-    app.workspace
-        .saved_views
-        .selected_view()
-        .map(|view| FeedKey::View(view.id.clone()))
-}
-
-pub(crate) fn access_feed(app: &mut App, key: FeedKey) -> Effects {
-    let began = app
-        .workspace
-        .feeds
-        .get_or_default(&key)
-        .begin_access(app.now, &FEED_REFRESH);
-
-    Effects::when(
-        began,
-        Effect::Api(ApiCommand::LoadFeed {
-            key,
-            request: FeedRequest::Refresh,
-        }),
-    )
+    if app.workspace.saved_views.value().is_none() {
+        if let Some(views) = cache.saved_views {
+            app.workspace.saved_views.set(views, app.now);
+        }
+    }
 }
 
 fn access_session(app: &mut App) -> Effects {
@@ -73,337 +63,345 @@ fn access_session(app: &mut App) -> Effects {
     Effects::one(Effect::Api(ApiCommand::LoadSession))
 }
 
+fn load_custom_views(app: &mut App) -> Effects {
+    if app.workspace.saved_views.in_flight() {
+        return Effects::default();
+    }
+
+    app.workspace.saved_views.begin();
+
+    Effects::one(Effect::Api(ApiCommand::LoadCustomViews))
+}
+
 fn access_teams(app: &mut App) -> Effects {
-    let began = app
-        .workspace
-        .teams
-        .teams
-        .begin_access(app.now, &TEAMS_REFRESH);
+    let began = app.workspace.teams.begin_access(app.now, &TEAMS_REFRESH);
 
     Effects::when(began, Effect::Api(ApiCommand::LoadTeams))
 }
 
-fn force_teams(app: &mut App) -> Effects {
-    if app.workspace.teams.teams.in_flight() {
-        return Effects::default();
-    }
+fn access_feed(app: &mut App, key: FeedKey) -> Effects {
+    let began = app
+        .workspace
+        .feeds
+        .get_or_default(&key)
+        .begin_access(app.now, &FEED_REFRESH);
 
-    app.workspace.teams.teams.begin();
-
-    Effects::one(Effect::Api(ApiCommand::LoadTeams))
+    Effects::when(began, load_feed(key))
 }
 
-pub(crate) fn access_focused_panel(app: &mut App) -> Effects {
-    match app.focus() {
-        Focus::SavedViews => prefetch_selected_view(app),
-        Focus::Teams => access_teams(app),
-        Focus::MyWork | Focus::Recent | Focus::View(_) | Focus::Detail(..) => Effects::default(),
-    }
+fn load_feed(key: FeedKey) -> Effect {
+    Effect::Api(ApiCommand::LoadFeed {
+        key,
+        request: FeedRequest::Refresh,
+    })
 }
 
 fn access_inbox(app: &mut App) -> Effects {
     let began = app.workspace.inbox.begin_access(app.now, &INBOX_REFRESH);
 
-    Effects::when(
-        began,
-        Effect::Api(ApiCommand::LoadInboxFeed {
-            request: FeedRequest::Refresh,
-        }),
-    )
+    Effects::when(began, load_inbox())
 }
 
-pub(crate) fn access_active(app: &mut App) -> Effects {
-    match app.active_feed_key() {
-        Some(key) => access_feed(app, key),
-        None => access_inbox(app),
-    }
-}
-
-pub(crate) fn force_feed(app: &mut App, key: FeedKey) -> Effects {
-    let feed = app.workspace.feeds.get_or_default(&key);
-    if feed.in_flight() {
-        return Effects::default();
-    }
-
-    feed.begin(&FeedRequest::Refresh);
-
-    Effects::one(Effect::Api(ApiCommand::LoadFeed {
-        key,
+fn load_inbox() -> Effect {
+    Effect::Api(ApiCommand::LoadInboxFeed {
         request: FeedRequest::Refresh,
-    }))
+    })
 }
 
-fn force_active(app: &mut App) -> Effects {
-    match app.active_feed_key() {
-        Some(key) => force_feed(app, key),
-        None => {
-            if app.workspace.inbox.in_flight() {
-                return Effects::default();
-            }
-
-            app.workspace.inbox.begin(&FeedRequest::Refresh);
-
-            Effects::one(Effect::Api(ApiCommand::LoadInboxFeed {
-                request: FeedRequest::Refresh,
+fn load_unknown_root(app: &App, source: &Source) -> Effects {
+    match source {
+        Source::Tree(number) if app.workspace.root_of(source).is_none() => {
+            Effects::one(Effect::Api(ApiCommand::LoadDetail {
+                target: crate::api::IssueRef::Identifier(number.to_string()),
+                reveal: Reveal::Keep,
             }))
         }
+        _ => Effects::default(),
     }
 }
 
-pub(crate) fn revalidate_focus(app: &mut App) -> Effects {
-    let left = app.focus().left();
-
-    match app.focus() {
-        Focus::MyWork => access_active(app),
-        Focus::View(_) => access_open_view(app),
-        Focus::SavedViews => selected_view_key(app)
-            .map(|key| access_feed(app, key))
-            .unwrap_or_default(),
-        Focus::Teams => access_teams(app),
-        Focus::Recent => Effects::default(),
-        Focus::Detail(..) => match left {
-            LeftPanel::MyWork => access_active(app),
-            LeftPanel::SavedViews => access_open_view(app),
-            LeftPanel::Teams => access_focused_view(app),
-            LeftPanel::Recent => Effects::default(),
-        },
+pub(crate) fn access_source(app: &mut App, source: &Source) -> Effects {
+    if *source == Source::Inbox {
+        return access_inbox(app);
     }
+
+    let mut effects = load_unknown_root(app, source);
+
+    if let Some(key) = app.workspace.feed_key(source) {
+        effects.extend(access_feed(app, key));
+    }
+
+    effects
 }
 
-fn access_focused_view(app: &mut App) -> Effects {
-    match app.view().map(ViewSurface::key) {
-        Some(key) => access_feed(app, key),
-        None => Effects::default(),
-    }
+pub(crate) fn access_here(app: &mut App) -> Effects {
+    let source = app.here().show.clone();
+
+    access_source(app, &source)
 }
 
-fn access_open_view(app: &mut App) -> Effects {
-    match app.view().map(ViewSurface::key) {
-        Some(key) => access_feed(app, key),
-        None => selected_view_key(app)
-            .map(|key| access_feed(app, key))
-            .unwrap_or_default(),
+pub(crate) fn access_all(app: &mut App) -> Effects {
+    access_each(app, app.workspace.panels.sources())
+}
+
+pub(crate) fn access_visible(app: &mut App) -> Effects {
+    let panels = &app.workspace.panels;
+    let visible = (0..panels.count())
+        .map(|panel| panels.active(panel).show.clone())
+        .collect();
+
+    access_each(app, visible)
+}
+
+fn access_each(app: &mut App, sources: Vec<Source>) -> Effects {
+    let mut effects = Effects::default();
+
+    for source in sources {
+        effects.extend(access_source(app, &source));
     }
+
+    effects
+}
+
+fn force_source(app: &mut App, source: &Source) -> Effects {
+    if *source == Source::Inbox {
+        if app.workspace.inbox.in_flight() {
+            return Effects::default();
+        }
+
+        app.workspace.inbox.begin(&FeedRequest::Refresh);
+
+        return Effects::one(load_inbox());
+    }
+
+    let mut effects = load_unknown_root(app, source);
+
+    if let Source::View(_) = source {
+        if app.workspace.view_for(source).is_none() {
+            effects.extend(load_custom_views(app));
+        }
+    }
+
+    if let Some(key) = app.workspace.feed_key(source) {
+        let feed = app.workspace.feeds.get_or_default(&key);
+
+        if !feed.in_flight() {
+            feed.begin(&FeedRequest::Refresh);
+            effects.push(load_feed(key));
+        }
+    }
+
+    effects
 }
 
 pub(crate) fn reload(app: &mut App) -> Effects {
-    let commands = reload_focus(app);
+    let mut effects = Effects::default();
 
     if app.workspace.session.is_failed() {
-        let mut all = access_session(app);
-        all.extend(commands);
-
-        return all;
+        effects.extend(access_session(app));
     }
 
-    commands
-}
-
-fn reload_focus(app: &mut App) -> Effects {
-    match app.focus().clone() {
-        Focus::Detail(detail) => {
-            app.workspace.begin_detail();
-
-            let mut commands = Effects::one(Effect::Api(ApiCommand::LoadDetail {
-                target: detail.issue,
-                reveal: Reveal::Top,
+    if !app.workspace.detail().in_flight() {
+        if let Some(target) = app.workspace.begin_detail() {
+            app.ui.settling = None;
+            effects.push(Effect::Api(ApiCommand::LoadDetail {
+                target,
+                reveal: Reveal::Keep,
             }));
-
-            let feed = match detail.origin.panel() {
-                LeftPanel::SavedViews | LeftPanel::Teams => {
-                    match app.view().map(ViewSurface::key) {
-                        Some(key) => force_feed(app, key),
-                        None => Effects::default(),
-                    }
-                }
-                LeftPanel::MyWork => force_active(app),
-                LeftPanel::Recent => Effects::default(),
-            };
-
-            commands.extend(feed);
-
-            commands
-        }
-        Focus::SavedViews => {
-            app.workspace.saved_views.views.begin();
-            Effects::one(Effect::Api(ApiCommand::LoadCustomViews))
-        }
-        Focus::View(_) => match app.view().map(ViewSurface::key) {
-            Some(key) => force_feed(app, key),
-            None => force_active(app),
-        },
-        Focus::Teams => force_teams(app),
-        Focus::MyWork | Focus::Recent => force_active(app),
-    }
-}
-
-pub(crate) fn feed_keep_id(app: &App, key: &FeedKey) -> Option<IssueId> {
-    if app.active_feed_key().as_ref() == Some(key) {
-        return app.selected_issue().map(|issue| issue.id.clone());
-    }
-    if app.view().map(ViewSurface::key).as_ref() == Some(key) {
-        return app.view_selected_issue().map(|issue| issue.id.clone());
-    }
-    None
-}
-
-fn reconcile_feed(app: &mut App, key: &FeedKey, keep: Option<IssueId>) {
-    if app.active_feed_key().as_ref() == Some(key) {
-        let idx = resolve(
-            app.active_issues(),
-            keep.as_ref(),
-            app.ui.list_state.selected(),
-        );
-        app.ui.list_state.select(idx);
-    }
-
-    if app.view().map(ViewSurface::key).as_ref() == Some(key) {
-        reselect_view(app, keep);
-        return;
-    }
-
-    let len = app
-        .workspace
-        .feeds
-        .get(key)
-        .map_or(0, |feed| feed.items().len());
-    if let Some(search) = app.search_mut() {
-        if FeedKey::Search(search.query.clone()) == *key {
-            clamp_selection(&mut search.state, len);
         }
     }
+
+    let source = app.here().show.clone();
+    effects.extend(force_source(app, &source));
+
+    effects
 }
 
-fn resolve<T: HasId>(items: &[T], keep: Option<&T::Id>, current: Option<usize>) -> Option<usize> {
-    if items.is_empty() {
-        return Some(0);
-    }
-    if let Some(id) = keep {
-        if let Some(pos) = items.iter().position(|item| item.feed_id() == id) {
-            return Some(pos);
-        }
-    }
-    Some(current.unwrap_or(0).min(items.len() - 1))
-}
-
-pub(crate) fn prefetch_selected_view(app: &mut App) -> Effects {
-    if !app.focus().is_panel(LeftPanel::SavedViews) {
-        return Effects::default();
-    }
-
-    let Some(key) = selected_view_key(app) else {
-        return Effects::default();
+pub(crate) fn poll(app: &mut App) -> Effects {
+    let interval = if app.ui.window_focused {
+        POLL_FOCUSED
+    } else {
+        POLL_UNFOCUSED
     };
 
-    access_feed(app, key)
+    refresh_older_than(app, interval)
 }
 
-pub(crate) fn take_load_more<T: HasId>(
-    feed: &mut Feed<T>,
-    selected: Option<usize>,
-    len: usize,
-) -> Option<FeedRequest> {
-    if !feed.can_load_more() {
+pub fn window_focused(app: &mut App, focused: bool) -> Effects {
+    let returning = focused && !app.ui.window_focused;
+    app.ui.window_focused = focused;
+
+    if returning {
+        refresh_older_than(app, POLL_ON_RETURN)
+    } else {
+        Effects::default()
+    }
+}
+
+fn refresh_older_than(app: &mut App, age: i64) -> Effects {
+    let connected = app.session.active_workspace().is_some()
+        && matches!(app.session.auth(), AuthState::Authenticated);
+
+    if !connected || app.now.seconds_since(app.ui.polled_at) < age {
+        return Effects::default();
+    }
+
+    app.ui.polled_at = app.now;
+
+    let here = app.here().show.clone();
+    let mut effects = Effects::default();
+
+    for source in app.workspace.panels.sources() {
+        let (fetched_at, extended) = match app.workspace.feed_for(&source) {
+            Some(feed) => (feed.fetched_at(), feed.extended()),
+            None if source == Source::Inbox => (
+                app.workspace.inbox.fetched_at(),
+                app.workspace.inbox.extended(),
+            ),
+            None => continue,
+        };
+        let paged_through = extended && source == here;
+
+        if !paged_through && app.now.seconds_since(fetched_at) >= age / 2 {
+            effects.extend(force_source(app, &source));
+        }
+    }
+
+    effects
+}
+
+fn take_load_more<T: HasId>(feed: &mut Feed<T>, below: usize) -> Option<FeedRequest> {
+    if !feed.can_load_more() || below >= PREFETCH_MARGIN {
         return None;
     }
-    if selected.is_none_or(|sel| sel + PREFETCH_MARGIN < len) {
-        return None;
-    }
+
     let after = feed.next().cloned()?;
     let request = FeedRequest::LoadMore { after };
     feed.begin(&request);
+
     Some(request)
 }
 
-pub(crate) fn load_more(
-    app: &mut App,
-    key: &FeedKey,
-    selected: Option<usize>,
-    len: usize,
-) -> Effects {
-    let Some(request) = take_load_more(app.workspace.feeds.get_or_default(key), selected, len)
-    else {
-        return Effects::default();
-    };
+pub(crate) fn load_more_here(app: &mut App) -> Effects {
+    let source = app.here().show.clone();
+    let listing = app.listing();
+    let at = listing.locate(&app.workspace.panels, &source).unwrap_or(0);
+    let below = listing.rows.len().saturating_sub(at + 1);
 
-    Effects::one(Effect::Api(ApiCommand::LoadFeed {
-        key: key.clone(),
-        request,
-    }))
-}
-
-fn load_more_inbox(app: &mut App, selected: Option<usize>, len: usize) -> Effects {
-    let Some(request) = take_load_more(&mut app.workspace.inbox, selected, len) else {
-        return Effects::default();
-    };
-
-    Effects::one(Effect::Api(ApiCommand::LoadInboxFeed { request }))
-}
-
-pub(crate) fn load_more_for_focus(app: &mut App) -> Effects {
-    match app.focus() {
-        Focus::MyWork => match app.active_feed_key() {
-            Some(key) => {
-                let len = app.active_issues().len();
-                let selected = app.ui.list_state.selected();
-                load_more(app, &key, selected, len)
-            }
-            None => {
-                let len = app.workspace.inbox.items().len();
-                let selected = app.ui.list_state.selected();
-                load_more_inbox(app, selected, len)
-            }
-        },
-        Focus::View(_) => {
-            let Some(key) = app.view().map(ViewSurface::key) else {
-                return Effects::default();
-            };
-            let len = app.view_len();
-            let selected = app.view().and_then(|view| view.state.selected());
-            load_more(app, &key, selected, len)
-        }
-        Focus::Recent | Focus::SavedViews | Focus::Teams | Focus::Detail(..) => Effects::default(),
+    if source == Source::Inbox {
+        return take_load_more(&mut app.workspace.inbox, below)
+            .map(|request| Effect::Api(ApiCommand::LoadInboxFeed { request }))
+            .into();
     }
+
+    if source == Source::Queue {
+        return Effects::default();
+    }
+
+    let Some(key) = app.workspace.feed_key(&source) else {
+        return Effects::default();
+    };
+
+    take_load_more(app.workspace.feeds.get_or_default(&key), below)
+        .map(|request| Effect::Api(ApiCommand::LoadFeed { key, request }))
+        .into()
 }
 
-pub(crate) fn commit_feed(
-    app: &mut App,
-    key: &FeedKey,
-    request: &FeedRequest,
-    page: Page<IssueSummary>,
-    keep: Option<IssueId>,
-) -> Commands {
+pub(crate) fn commit_feed(app: &mut App, request: &FeedRequest, feed: FeedPayload) -> Commands {
+    let FeedParts {
+        key,
+        page,
+        preferences,
+    } = feed.into_parts();
+    let key = &key;
+
+    app.workspace.absorb(&page.items);
+
     if !app.apply_feed(key, request, page) {
         return Commands::default();
     }
 
+    app.workspace.view_preferences.extend(preferences);
+
     app.clear_transient_status();
-    reconcile_feed(app, key, keep);
+    note_present(app, key);
+    drop_unlisted_feeds(app, key);
 
     save_after(app, request)
+}
+
+fn note_present(app: &mut App, key: &FeedKey) {
+    let sources: Vec<Source> = app
+        .workspace
+        .panels
+        .setup()
+        .tabs()
+        .map(|tab| tab.show.clone())
+        .filter(|source| source.is_feed_of_issues())
+        .filter(|source| app.workspace.feed_key(source).as_ref() == Some(key))
+        .collect();
+
+    for source in sources {
+        let present: Vec<IssueId> = app
+            .workspace
+            .issues_in(&source)
+            .iter()
+            .map(|issue| issue.id.clone())
+            .collect();
+        let complete = !app.workspace.is_truncated(&source);
+        let now = app.now;
+
+        app.workspace
+            .panels
+            .memory_mut()
+            .note_present(&source, &present, complete, now);
+    }
+}
+
+fn drop_unlisted_feeds(app: &mut App, latest: &FeedKey) {
+    let queue = app.workspace.feed_key(&Source::Queue);
+    let searches: Vec<FeedKey> = app
+        .workspace
+        .panels
+        .sources()
+        .iter()
+        .filter(|source| matches!(source, Source::Search(_)))
+        .filter_map(|source| app.workspace.feed_key(source))
+        .collect();
+
+    app.workspace.feeds.retain(|key, _| {
+        key == latest
+            || match key {
+                FeedKey::Search(_) => searches.contains(key),
+                FeedKey::Issues(filter) => {
+                    !matches!(filter, IssueFilter::Ids(_)) || Some(key) == queue.as_ref()
+                }
+                FeedKey::View(_) => true,
+            }
+    });
 }
 
 pub(crate) fn commit_inbox(
     app: &mut App,
     request: &FeedRequest,
     page: Page<NotificationItem>,
-    active: bool,
-    keep: Option<String>,
 ) -> Commands {
+    let issues: Vec<IssueSummary> = page
+        .items
+        .iter()
+        .filter_map(|item| item.issue.clone())
+        .collect();
+    app.workspace.absorb(&issues);
+
     if !app.apply_inbox(request, page) {
         return Commands::default();
     }
 
-    app.clear_transient_status();
-
-    if active {
-        let idx = resolve(
-            app.workspace.inbox.items(),
-            keep.as_ref(),
-            app.ui.list_state.selected(),
-        );
-        app.ui.list_state.select(idx);
+    for (target, read) in app.workspace.marking.clone() {
+        app.workspace.mark(&target, read);
     }
+
+    app.clear_transient_status();
 
     save_after(app, request)
 }
@@ -418,21 +416,12 @@ fn save_after(app: &App, request: &FeedRequest) -> Commands {
 }
 
 pub(crate) fn commit_custom_views(app: &mut App, views: Vec<SavedView>) -> Commands {
-    app.workspace.saved_views.views.set(views, app.now);
+    app.workspace.saved_views.set(views, app.now);
 
-    let len = app.workspace.saved_views.list().len();
-    clamp_selection(&mut app.workspace.saved_views.state, len);
-
-    selected_view_key(app)
-        .map(|key| access_feed(app, key))
-        .unwrap_or_default()
-        .into()
+    access_all(app).into()
 }
 
 pub(crate) fn commit_teams(app: &mut App, mut teams: Vec<Team>) {
     teams.sort_by(|a, b| a.key.cmp(&b.key));
-    app.workspace.teams.teams.set(teams, app.now);
-
-    let len = app.workspace.teams.list().len();
-    clamp_selection(&mut app.workspace.teams.state, len);
+    app.workspace.teams.set(teams, app.now);
 }

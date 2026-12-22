@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use super::{ephemeral_failure, failed, run_effect, ClientFactory, Connection, Runtime};
+use super::{
+    ephemeral_failure, failed, restore_workspace, run_effect, save_memory, ClientFactory,
+    Connection, Runtime,
+};
 use crate::api::Credential;
 use crate::store::{Account, StateDir};
 use crate::tui::accounts::{self, AccountOrigin, CheckOutcome};
@@ -60,9 +63,11 @@ pub(super) fn switch_workspace(rt: &mut Runtime, app: &mut App, account: Account
     }
 
     if let Some(conn) = &rt.conn {
-        let cache = crate::store::build_cache(&app.workspace.feeds, &app.workspace.inbox, app.now);
+        let cache = app.persisted_cache();
         crate::store::save_feeds(&rt.state, &conn.namespace, &cache);
     }
+
+    save_memory(app, rt);
 
     rt.generation = rt.generation.next();
     rt.conn = Some(Connection {
@@ -75,9 +80,7 @@ pub(super) fn switch_workspace(rt: &mut Runtime, app: &mut App, account: Account
     persist_accounts(&rt.state, app);
 
     if let Some(conn) = &rt.conn {
-        if let Some(cache) = crate::store::load_feeds(&rt.state, &conn.namespace) {
-            update::restore_feeds(app, cache);
-        }
+        restore_workspace(app, &rt.state, &conn.namespace);
     }
 
     for effect in update::initial_commands(app) {

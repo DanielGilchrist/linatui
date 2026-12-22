@@ -7,16 +7,27 @@ use ratatui::{
 };
 
 use super::super::format;
+use super::super::page::saturating_u16;
 use super::super::theme;
+use crate::tui::action::Entry;
 use crate::tui::layout;
+
+const LONGEST_ARRIVAL: usize = 70;
+const LONGEST_LABEL: usize = 34;
 
 pub enum Footer {
     Find(FindBar),
     Normal {
         left: FooterLeft,
-        unread: usize,
-        workspace: String,
+        right: FooterRight,
     },
+}
+
+pub struct FooterRight {
+    pub arrival: Option<String>,
+    pub problems: usize,
+    pub workspace: Option<String>,
+    pub offers_help: bool,
 }
 
 pub enum FindBar {
@@ -38,6 +49,7 @@ pub enum FooterLeft {
     Status { text: String },
     Error { text: String, hint: String },
     Hint { text: String },
+    Keys(Vec<Entry>),
 }
 
 pub fn render(frame: &mut Frame, area: Rect, footer: Footer) {
@@ -45,13 +57,10 @@ pub fn render(frame: &mut Frame, area: Rect, footer: Footer) {
         Footer::Find(find) => {
             frame.render_widget(Paragraph::new(find_bar(find)), area);
         }
-        Footer::Normal {
-            left,
-            unread,
-            workspace,
-        } => {
-            let right = right_line(unread, workspace);
-            let [left_area, right_area] = layout::split_footer(area, right.width() as u16 + 1);
+        Footer::Normal { left, right } => {
+            let right = right_line(right, usize::from(area.width));
+            let [left_area, right_area] =
+                layout::split_footer(area, saturating_u16(right.width() + 1));
 
             frame.render_widget(
                 Paragraph::new(left_line(left, left_area.width as usize)),
@@ -66,18 +75,56 @@ pub fn render(frame: &mut Frame, area: Rect, footer: Footer) {
     }
 }
 
-fn right_line(unread: usize, workspace: String) -> Line<'static> {
+fn right_line(right: FooterRight, width: usize) -> Line<'static> {
     let mut spans = Vec::new();
 
-    if unread > 0 {
+    if let Some(text) = right.arrival {
         spans.push(Span::styled(
-            format!(" ✗ {unread} "),
-            theme::error().add_modifier(Modifier::REVERSED),
+            format::fit(&text, (width / 3).min(LONGEST_ARRIVAL)),
+            theme::unread(),
         ));
-        spans.push(Span::raw(" "));
+        spans.push(Span::raw("  "));
+        spans.push(theme::key("a"));
+        spans.push(Span::styled(" go   ", theme::dim()));
     }
 
-    spans.push(Span::styled(workspace, theme::workspace()));
+    if right.problems > 0 {
+        spans.push(Span::styled(
+            format!(" ✗ {} ", right.problems),
+            theme::error().add_modifier(Modifier::REVERSED),
+        ));
+        spans.push(Span::raw("  "));
+    }
+
+    if let Some(workspace) = right.workspace {
+        spans.push(Span::styled(workspace, theme::workspace()));
+        spans.push(Span::raw("   "));
+    }
+
+    if right.offers_help {
+        spans.push(theme::key("?"));
+        spans.push(Span::styled(" all keys", theme::dim()));
+    }
+
+    Line::from(spans)
+}
+
+fn key_line(entries: Vec<Entry>, width: usize) -> Line<'static> {
+    let mut room = width.saturating_sub(1);
+    let mut spans = vec![Span::raw(" ")];
+
+    for entry in entries {
+        let label = format!(" {}   ", format::fit(&entry.label, LONGEST_LABEL));
+        let taken = format::width(entry.keys) + format::width(label.trim_end());
+
+        if taken > room {
+            break;
+        }
+
+        room = room.saturating_sub(format::width(entry.keys) + format::width(&label));
+        spans.push(theme::key(entry.keys));
+        spans.push(Span::styled(label, theme::dim()));
+    }
 
     Line::from(spans)
 }
@@ -102,6 +149,7 @@ fn left_line(left: FooterLeft, width: usize) -> Line<'static> {
             format::fit(&format!(" {text}"), width),
             theme::dim(),
         )),
+        FooterLeft::Keys(entries) => key_line(entries, width),
     }
 }
 

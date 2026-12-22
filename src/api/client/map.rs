@@ -1,46 +1,54 @@
 use crate::api::model::{
-    Comment, IssueDetail, IssueFilter, IssueSummary, Label, NotificationItem, Priority, Reaction,
-    Rgb, SavedView, StateOption, StateType, Team, User, UserId, WorkflowState,
-};
-use crate::api::queries::my_issues::{
-    self, BooleanComparator, IdComparator, NullableUserFilter, StringComparator, TeamFilter,
-    WorkflowStateFilter,
+    describe_notification, Comment, CommentId, GroupBy, IssueDetail, IssueSummary, Label,
+    NotificationItem, Order, OrderDirection, ParentIssue, Priority, PullRequest, PullRequestState,
+    Reaction, Rgb, SavedView, StateOption, StateType, SubIssue, Team, User, UserId,
+    ViewPreferences, WorkflowState,
 };
 use crate::api::queries::notifications::Notification;
-use crate::api::queries::{custom_views, issue, search, team_options, teams, users, viewer};
+use crate::api::queries::{
+    custom_views, issue, my_issues, search, team_options, teams, users, viewer,
+};
 
-pub(super) fn build_cynic_filter(filter: &IssueFilter) -> my_issues::IssueFilter {
-    let me = || NullableUserFilter {
-        is_me: Some(BooleanComparator { eq: Some(true) }),
-    };
-
-    let api_types = |types: &[StateType]| -> Option<Vec<String>> {
-        (!types.is_empty()).then(|| types.iter().map(|t| t.as_api().to_string()).collect())
-    };
-
-    let state = if !filter.state_types_in.is_empty() || !filter.state_types_not_in.is_empty() {
-        Some(WorkflowStateFilter {
-            type_: Some(StringComparator {
-                eq: None,
-                in_: api_types(&filter.state_types_in),
-                nin: api_types(&filter.state_types_not_in),
-            }),
+fn labels_from(labels: my_issues::IssueLabelConnection) -> Vec<Label> {
+    labels
+        .nodes
+        .into_iter()
+        .map(|label| Label {
+            id: label.id.into(),
+            name: label.name,
+            colour: Rgb::parse_hex(&label.colour),
         })
-    } else {
-        None
-    };
+        .collect()
+}
 
-    let team = filter.team.as_ref().map(|team| TeamFilter {
-        id: Some(IdComparator {
-            eq: Some(team.to_string().into()),
-        }),
-    });
+impl From<my_issues::WorkflowState> for WorkflowState {
+    fn from(state: my_issues::WorkflowState) -> Self {
+        Self {
+            state_type: StateType::from_api(&state.state_type),
+            name: state.name,
+        }
+    }
+}
 
-    my_issues::IssueFilter {
-        assignee: filter.assigned_to_me.then(me),
-        creator: filter.created_by_me.then(me),
-        state,
-        team,
+impl From<my_issues::User> for User {
+    fn from(user: my_issues::User) -> Self {
+        Self {
+            id: UserId::default(),
+            name: String::new(),
+            display_name: user.display_name,
+            url: String::new(),
+            is_me: user.is_me,
+        }
+    }
+}
+
+impl From<my_issues::ParentIssue> for ParentIssue {
+    fn from(parent: my_issues::ParentIssue) -> Self {
+        Self {
+            id: parent.id.into(),
+            identifier: parent.identifier,
+            title: parent.title,
+        }
     }
 }
 
@@ -50,26 +58,15 @@ impl From<my_issues::Issue> for IssueSummary {
             id: issue.id.into(),
             identifier: issue.identifier,
             title: issue.title,
-            state: WorkflowState {
-                name: issue.state.name,
-                state_type: StateType::from_api(&issue.state.state_type),
-            },
+            state: issue.state.into(),
             priority: Priority::from(issue.priority as u8),
-            assignee: issue.assignee.map(|a| named_user(a.display_name)),
-            labels: issue
-                .labels
-                .nodes
-                .into_iter()
-                .map(|l| Label {
-                    id: l.id.into(),
-                    name: l.name,
-                    colour: Rgb::parse_hex(&l.colour),
-                })
-                .collect(),
+            assignee: issue.assignee.map(User::from),
+            labels: labels_from(issue.labels),
             url: issue.url,
             branch_name: issue.branch_name,
             team_id: issue.team.id.into(),
             updated_at: issue.updated_at.0.into(),
+            parent: issue.parent.map(ParentIssue::from),
         }
     }
 }
@@ -80,58 +77,53 @@ impl From<search::IssueSearchResult> for IssueSummary {
             id: issue.id.into(),
             identifier: issue.identifier,
             title: Some(issue.title),
-            state: WorkflowState {
-                name: issue.state.name,
-                state_type: StateType::from_api(&issue.state.state_type),
-            },
+            state: issue.state.into(),
             priority: Priority::from(issue.priority as u8),
-            assignee: issue.assignee.map(|a| named_user(a.display_name)),
-            labels: issue
-                .labels
-                .nodes
-                .into_iter()
-                .map(|l| Label {
-                    id: l.id.into(),
-                    name: l.name,
-                    colour: Rgb::parse_hex(&l.colour),
-                })
-                .collect(),
+            assignee: issue.assignee.map(User::from),
+            labels: labels_from(issue.labels),
             url: issue.url,
             branch_name: issue.branch_name,
             team_id: issue.team.id.into(),
             updated_at: issue.updated_at.0.into(),
+            parent: issue.parent.map(ParentIssue::from),
         }
     }
 }
 
-impl From<custom_views::Issue> for IssueSummary {
-    fn from(issue: custom_views::Issue) -> Self {
+impl From<issue::ChildIssue> for SubIssue {
+    fn from(issue: issue::ChildIssue) -> Self {
         Self {
             id: issue.id.into(),
             identifier: issue.identifier,
             title: issue.title,
-            state: WorkflowState {
-                name: issue.state.name,
-                state_type: StateType::from_api(&issue.state.state_type),
-            },
+            state: issue.state.into(),
             priority: Priority::from(issue.priority as u8),
-            assignee: issue.assignee.map(|a| named_user(a.display_name)),
-            labels: issue
-                .labels
-                .nodes
-                .into_iter()
-                .map(|l| Label {
-                    id: l.id.into(),
-                    name: l.name,
-                    colour: Rgb::parse_hex(&l.colour),
-                })
-                .collect(),
-            url: issue.url,
-            branch_name: issue.branch_name,
-            team_id: issue.team.id.into(),
-            updated_at: issue.updated_at.0.into(),
+            assignee: issue.assignee.map(User::from),
         }
     }
+}
+
+fn pull_request(attachment: issue::Attachment) -> Option<PullRequest> {
+    let is_pull = attachment.url.contains("/pull/") || attachment.url.contains("/merge_requests/");
+
+    is_pull.then(|| {
+        let field = |name| attachment.metadata.0.get(name);
+        let draft = field("draft").and_then(serde_json::Value::as_bool) == Some(true);
+        let state = match field("status").and_then(serde_json::Value::as_str) {
+            Some("merged") => Some(PullRequestState::Merged),
+            Some("closed") => Some(PullRequestState::Closed),
+            Some("draft") => Some(PullRequestState::Draft),
+            Some(_) if draft => Some(PullRequestState::Draft),
+            Some(_) => Some(PullRequestState::Open),
+            None => None,
+        };
+
+        PullRequest {
+            title: attachment.title,
+            url: attachment.url,
+            state,
+        }
+    })
 }
 
 impl From<issue::Issue> for IssueDetail {
@@ -142,22 +134,10 @@ impl From<issue::Issue> for IssueDetail {
             title: issue.title,
             description: issue.description,
             url: issue.url,
-            state: WorkflowState {
-                name: issue.state.name,
-                state_type: StateType::from_api(&issue.state.state_type),
-            },
+            state: issue.state.into(),
             priority: Priority::from(issue.priority as u8),
-            assignee: issue.assignee.map(|a| named_user(a.display_name)),
-            labels: issue
-                .labels
-                .nodes
-                .into_iter()
-                .map(|l| Label {
-                    id: l.id.into(),
-                    name: l.name,
-                    colour: Rgb::parse_hex(&l.colour),
-                })
-                .collect(),
+            assignee: issue.assignee.map(User::from),
+            labels: labels_from(issue.labels),
             comments: issue
                 .comments
                 .nodes
@@ -183,6 +163,19 @@ impl From<issue::Issue> for IssueDetail {
             branch_name: issue.branch_name,
             team_id: issue.team.id.into(),
             updated_at: issue.updated_at.0.into(),
+            parent: issue.parent.map(ParentIssue::from),
+            children: issue
+                .children
+                .nodes
+                .into_iter()
+                .map(SubIssue::from)
+                .collect(),
+            pull_requests: issue
+                .attachments
+                .nodes
+                .into_iter()
+                .filter_map(pull_request)
+                .collect(),
         }
     }
 }
@@ -207,13 +200,70 @@ impl From<issue::Reaction> for Reaction {
     }
 }
 
-impl From<&Notification> for NotificationItem {
-    fn from(notification: &Notification) -> Self {
+impl From<Notification> for NotificationItem {
+    fn from(notification: Notification) -> Self {
+        match notification {
+            Notification::IssueNotification(fields) => Self {
+                id: fields.id.into(),
+                title: fields.title,
+                what: describe_notification(
+                    &fields.kind,
+                    fields
+                        .actor
+                        .as_ref()
+                        .map(|actor| actor.display_name.as_str()),
+                    fields.parent_comment_id.is_some(),
+                ),
+                issue: Some(fields.issue.into()),
+                comment_id: fields
+                    .comment_id
+                    .map(|id| CommentId::from(cynic::Id::new(id))),
+                created_at: fields.created_at.0.into(),
+                is_read: fields.read_at.is_some(),
+                grouping_key: fields.grouping_key,
+            },
+            Notification::Other(fields) => Self {
+                id: fields.id.into(),
+                title: fields.title,
+                what: describe_notification(
+                    &fields.kind,
+                    fields
+                        .actor
+                        .as_ref()
+                        .map(|actor| actor.display_name.as_str()),
+                    false,
+                ),
+                issue: None,
+                comment_id: None,
+                created_at: fields.created_at.0.into(),
+                is_read: fields.read_at.is_some(),
+                grouping_key: fields.grouping_key,
+            },
+        }
+    }
+}
+
+impl From<custom_views::ViewPreferencesValues> for ViewPreferences {
+    fn from(values: custom_views::ViewPreferencesValues) -> Self {
+        let default = Self::default();
+        let direction = match values.view_ordering_direction.as_deref() {
+            Some("asc") => OrderDirection::Reversed,
+            _ => OrderDirection::Usual,
+        };
+
         Self {
-            title: notification.title().to_string(),
-            issue_id: notification.issue_id(),
-            is_read: notification.is_read(),
-            grouping_key: notification.grouping_key().to_string(),
+            grouping: match values.issue_grouping.as_deref() {
+                Some("none" | "noGrouping") => GroupBy::None,
+                Some("priority") => GroupBy::Priority,
+                Some("assignee") => GroupBy::Assignee,
+                Some("parent" | "issue" | "parentIssue") => GroupBy::Parent,
+                _ => default.grouping,
+            },
+            ordering: match values.view_ordering.as_deref() {
+                Some("priority") => Order::Priority(direction),
+                Some("dateUpdated") => Order::Updated(direction),
+                _ => default.ordering,
+            },
         }
     }
 }
@@ -223,17 +273,8 @@ impl From<custom_views::CustomView> for SavedView {
         Self {
             id: view.id.into(),
             name: view.name,
+            slug: view.slug_id,
         }
-    }
-}
-
-fn named_user(display_name: String) -> User {
-    User {
-        id: UserId::default(),
-        name: String::new(),
-        display_name,
-        url: String::new(),
-        is_me: false,
     }
 }
 
@@ -291,5 +332,34 @@ impl From<team_options::WorkflowState> for StateOption {
             name: state.name,
             state_type: StateType::from_api(&state.state_type),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_views_ordering_direction_is_read_from_its_preferences() {
+        let ordering = |ordering: &str, direction: Option<&str>| {
+            ViewPreferences::from(custom_views::ViewPreferencesValues {
+                issue_grouping: None,
+                view_ordering: Some(ordering.into()),
+                view_ordering_direction: direction.map(str::to_string),
+            })
+            .ordering
+        };
+        let usual = OrderDirection::Usual;
+        let reversed = OrderDirection::Reversed;
+
+        assert_eq!(ordering("priority", Some("asc")), Order::Priority(reversed));
+        assert_eq!(ordering("priority", Some("desc")), Order::Priority(usual));
+        assert_eq!(ordering("priority", None), Order::Priority(usual));
+        assert_eq!(
+            ordering("dateUpdated", Some("asc")),
+            Order::Updated(reversed)
+        );
+        assert_eq!(ordering("dateUpdated", Some("desc")), Order::Updated(usual));
+        assert_eq!(ordering("dateUpdated", None), Order::Updated(usual));
     }
 }

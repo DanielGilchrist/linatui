@@ -52,6 +52,26 @@ impl Platform {
         }
     }
 
+    pub fn edit(&self, path: &std::path::Path) -> Result<()> {
+        let editor = ["VISUAL", "EDITOR"]
+            .into_iter()
+            .filter_map(|variable| std::env::var(variable).ok())
+            .find(|editor| !editor.trim().is_empty())
+            .unwrap_or_else(|| "vi".to_string());
+        let mut words = editor.split_whitespace();
+        let program = words.next().unwrap_or("vi");
+
+        let status = Command::new(program)
+            .args(words)
+            .arg(path)
+            .status()
+            .with_context(|| format!("Could not run {program}"))?;
+
+        anyhow::ensure!(status.success(), "{program} ended with an error");
+
+        Ok(())
+    }
+
     pub fn open_url(&self, url: &str) -> Result<()> {
         Command::new(self.opener)
             .arg(url)

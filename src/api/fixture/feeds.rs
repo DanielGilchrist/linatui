@@ -1,6 +1,7 @@
 use super::{matches, FixtureClient};
 use crate::api::model::{
-    Cursor, IssueFilter, IssueSummary, NotificationItem, Page, SavedView, ViewId,
+    Cursor, IssueFilter, IssueSummary, NotificationItem, NotificationTarget, Page, SavedView,
+    ViewId, ViewPage,
 };
 use crate::api::{ApiResult, FeedsApi};
 
@@ -14,7 +15,7 @@ impl FeedsApi for FixtureClient {
         &self,
         id: &ViewId,
         _after: Option<&Cursor>,
-    ) -> ApiResult<Page<IssueSummary>> {
+    ) -> ApiResult<ViewPage> {
         let issues = self
             .fixture
             .saved_view_issues
@@ -22,7 +23,17 @@ impl FeedsApi for FixtureClient {
             .cloned()
             .unwrap_or_else(|| self.fixture.issues.clone());
 
-        Ok(Page::single(issues))
+        let preferences = self
+            .fixture
+            .saved_view_preferences
+            .get(id)
+            .copied()
+            .unwrap_or_default();
+
+        Ok(ViewPage {
+            page: Page::single(issues),
+            preferences,
+        })
     }
 
     async fn issues(
@@ -34,7 +45,7 @@ impl FeedsApi for FixtureClient {
             self.fixture
                 .issues
                 .iter()
-                .filter(|issue| matches(issue, filter))
+                .filter(|issue| matches(issue, filter, &self.fixture.issues))
                 .cloned()
                 .collect(),
         ))
@@ -64,5 +75,9 @@ impl FeedsApi for FixtureClient {
 
     async fn notifications(&self, _after: Option<&Cursor>) -> ApiResult<Page<NotificationItem>> {
         Ok(Page::single(self.fixture.notifications.clone()))
+    }
+
+    async fn mark_notifications(&self, _target: &NotificationTarget, _read: bool) -> ApiResult<()> {
+        Ok(())
     }
 }

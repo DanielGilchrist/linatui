@@ -1,13 +1,5 @@
 use ratatui::layout::{Constraint, Layout, Rect};
 
-pub fn split_horizontal(area: Rect, left_pct: u16) -> [Rect; 2] {
-    Layout::horizontal([
-        Constraint::Percentage(left_pct),
-        Constraint::Percentage(100 - left_pct),
-    ])
-    .areas(area)
-}
-
 pub fn centred_rect(area: Rect, width_pct: u16, height_pct: u16) -> Rect {
     area.centered(
         Constraint::Percentage(width_pct),

@@ -2,17 +2,17 @@
 source: tests/render.rs
 expression: "render_to_string(&mut app, 100, 14)"
 ---
-┌Assigned to me · In Progress · Inbox┐┌DAN2-7──────────────────────────────────────────────────────┐
-│!!! DAN2-7 In Progress Wood-fired ov││DAN2-7  In Progress  Urgent                                 │
-│!!! DAN-10 In Progress Sprinkle disp││Wood-fired oven runs 40°C too hot on Friday nights          │
-│!!  DAN2-2 In Progress Delivery driv││@dan  oven                                                  │
-└ 1 of 7 ────────────────────────────┘│https://linear.app/dans-donuts/issue/DAN2-7                 │
-┌Recently viewed─────────────────────┐│                                                            │
-│Issues you open land here           ││Press enter to load the description and comments            │
-└────────────────────────────────────┘│                                                            │
-┌Saved Views─────────────────────────┐│                                                            │
-└────────────────────────────────────┘│                                                            │
-┌Teams───────────────────────────────┐│                                                            │
-│⠋  Loading…                         ││                                                            │
-└────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
+╭1 [ Assigned │ My cycle ]───────────╮╭enter DAN2-7 │ m Conversation 4─────────────────────────────╮
+│In Progress 3                       ││ Wood-fired oven runs 40°C too hot on Friday nights         │
+│●‼ ◐ DAN2-7   Wood-fired oven runs …││ ◐ In Progress · ‼ Urgent · you · updated 2h ago   oven     │
+│●‼ ◐ DAN-10   Sprinkle dispenser ja…││                                                            │
+│ ▲ ◐ DAN2-2   Delivery driver GPS p…││ ┃ dan 2h ago  Still climbing. Confirmed the flue damp…  m  │
+│Todo 2                              ││                                                            │
+╰──────────────────────────────1 of 7╯│ Symptoms                                                   │
+╭2 Queue─────────────────────────────╮│                                                            │
+│space on any ticket puts it here    ││ During the Friday rush the stone oven creeps past 480°C    │
+╰────────────────────────────────────╯│ and bases scorch before the cheese melts.                  │
+╭3 Inbox +2──────────────────────────╮│                                                            │
+│● DAN2-7    danniiee replied     10h││ • Expected: steady 430°C                                   │
+╰──────────────────────────────1 of 3╯╰──────────────────────────────────────────────────19 more J↓╯
  Search  'in p'  1 of 3   n next   N prev   esc exit

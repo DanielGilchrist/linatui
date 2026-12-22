@@ -2,27 +2,27 @@
 source: tests/render.rs
 expression: "render_to_string(&mut app, 90, 24)"
 ---
-┌Assigned to me 1/3──────────────┐┌DAN2-7────────────────────────────────────────────────┐
-│!!! DAN2-7 In Progress Wood-fire││DAN2-7  In Progress                                   ↑
-│!!! DAN-10 In Progress Sprinkle ││Wood-fired oven runs 40°C too hot on Friday nights    █
-│!!  DAN2-2 In Progress Delivery ││@dan  oven                                            █
-│!!! DAN2-3 Todo Add gluten-free ││https://linear.app/dans-donuts/issue/DAN2-7/wood-fired█
-│!!  DAN-13 Todo Introduce a mapl││-oven-runs-too-hot                                    █
-│!!  DAN2-5 Ba┌Comment──────────────────────────────────────────────────────┐            █
-│    DAN-15 Ba│ @                                                           │            █
-│             │                                                             │            █
-│             │                                                             │ps past     █
-│             │                                                             │elts.       ║
-│             │                                                             │            ║
-│             │ ┌Mention───────────────────────────────┐                    │            ║
-└ 1 of 7 ─────│ │@dan                                  │                    │            ║
-┌Recently view│ │@sam                                  │                    │            ║
-│Issues you op│ │@alex                                 │                    │            ║
-└─────────────│ └──────────────────────────────────────┘                    │            ║
-┌Saved Views──└─────────────────────────────────────────────────────────────┘            ║
-│⠋  Loading…                     ││[x] Swap the thermocouple                             ║
-└────────────────────────────────┘│[ ] Inspect the flue damper                           ║
-┌Teams───────────────────────────┐│[ ] Recalibrate the PID loop                          ║
-│⠋  Loading…                     ││                                                      ↓
-└────────────────────────────────┘└──────────────────────────────────────────────────────┘
- C-s post   enter newline   ↑/↓/←/→ move   esc cancel                 Dan's Donuts · @dan
+╭1 Assigned │ My cycle───────────────╮╭DAN2-7 │ m Conversation 4─────────────────────────╮
+│In Progress 3                       ││ Wood-fired oven runs 40°C too hot on Friday      │
+│●‼ ◐ DAN2-7   Wood-fired oven runs …││ nights                                           │
+│●‼ ◐ DAN-10   Sprinkle dispenser ja…││ ◐ In Progress · ‼ Urgent · you · updated 2h ago  │
+│ ▲ ◐ DAN2-2   Delivery driver GPS p…││  oven                                            │
+│Todo 2                              ││                                                  │
+│ ‼ ○ DAN2-3  ┌Comment──────────────────────────────────────────────────────┐ed the…  m  │
+│ ▲ ○ DAN-13  │ @                                                           │            │
+│Backlog 2    │                                                             │            │
+│ ▲ ◌ DAN2-5  │                                                             │            │
+│   ◌ DAN-15  │                                                             │ creeps     │
+│             │                                                             │e cheese    │
+│             │ ╭Mention───────────────────────────────╮                    │            │
+│             │ │@dan                                  │                    │            │
+╰─────────────│ │@sam                                  │                    │            │
+╭2 Queue──────│ │@alex                                 │                    │            │
+│space on any │ ╰──────────────────────────────────────╯                    │ open       │
+╰─────────────└─────────────────────────────────────────────────────────────┘            │
+╭3 Inbox +2──────────────────────────╮│ Checklist                                        │
+│● DAN2-7    danniiee replied     10h││                                                  │
+│● DAN-10    danniiee assigned …   1d││ [x] Swap the thermocouple                        │
+│  DAN2-5    danniiee status ch…   2d││ [ ] Inspect the flue damper                      │
+╰──────────────────────────────1 of 3╯╰esc back to Assigned────────────────────12 more j↓╯
+ C-s post   enter newline   ↑/↓/←/→ move   esc cancel

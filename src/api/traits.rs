@@ -9,11 +9,7 @@ pub trait SessionApi: Send + Sync {
 #[async_trait::async_trait]
 pub trait FeedsApi: Send + Sync {
     async fn custom_views(&self) -> ApiResult<Vec<SavedView>>;
-    async fn custom_view_issues(
-        &self,
-        id: &ViewId,
-        after: Option<&Cursor>,
-    ) -> ApiResult<Page<IssueSummary>>;
+    async fn custom_view_issues(&self, id: &ViewId, after: Option<&Cursor>) -> ApiResult<ViewPage>;
     async fn issues(
         &self,
         filter: &IssueFilter,
@@ -25,6 +21,7 @@ pub trait FeedsApi: Send + Sync {
         after: Option<&Cursor>,
     ) -> ApiResult<Page<IssueSummary>>;
     async fn notifications(&self, after: Option<&Cursor>) -> ApiResult<Page<NotificationItem>>;
+    async fn mark_notifications(&self, target: &NotificationTarget, read: bool) -> ApiResult<()>;
 }
 
 #[async_trait::async_trait]

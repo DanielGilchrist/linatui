@@ -1,4 +1,5 @@
 pub mod api;
+pub mod non_empty;
 pub mod oauth;
 pub mod store;
 pub mod tui;

@@ -1,10 +1,13 @@
 use crate::api::{Credential, IssueSummary};
 use crate::store::{Account, PersistedCache};
 use crate::tui::accounts::AccountOrigin;
+use crate::tui::panels::{Memory, Setup};
 
 #[derive(Debug, Clone)]
 pub enum StoreCommand {
     SaveFeeds(PersistedCache),
+    SaveSetup(Setup),
+    SaveMemory(Memory),
     LoadRecent,
     SaveRecent(Vec<IssueSummary>),
     ClearRecent,
@@ -31,5 +34,6 @@ pub enum RuntimeCommand {
         workspace_key: String,
     },
     Reconnect,
+    EditSetup,
     BeginLogin,
 }

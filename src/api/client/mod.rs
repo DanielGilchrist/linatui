@@ -1,5 +1,6 @@
 mod comments;
 mod feeds;
+mod filter;
 mod images;
 mod issues;
 mod map;
@@ -8,7 +9,7 @@ mod session;
 mod teams;
 
 use cynic::{GraphQlError, GraphQlResponse};
-use map::build_cynic_filter;
+use filter::build_cynic_filter;
 use reqwest::{Client as HttpClient, StatusCode};
 use serde::Deserialize;
 
@@ -17,7 +18,9 @@ use crate::api::model::{Credential, Cursor, UnsetVariable};
 
 const API_ENDPOINT: &str = "https://api.linear.app/graphql";
 
-const PAGE_SIZE: i32 = 100;
+const PAGE_SIZE: i32 = 50;
+
+const CATALOGUE_SIZE: i32 = 100;
 
 const USER_SEARCH_LIMIT: i32 = 25;
 

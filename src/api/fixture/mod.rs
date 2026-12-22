@@ -12,10 +12,12 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::api::model::{
-    Comment, CommentId, IssueDetail, IssueFilter, IssueId, IssueSummary, Label, LabelId,
-    NotificationItem, Priority, Reaction, ReactionId, Rgb, SavedView, StateType, TeamId, User,
-    UserId, ViewId, WorkflowState,
+    AssigneeRef, Comment, CommentId, CycleRef, FilterField, FilterTerm, IssueDetail, IssueFilter,
+    IssueId, IssueNumber, IssueSummary, Label, LabelId, NotificationId, NotificationItem, Priority,
+    Reaction, ReactionId, Rgb, SavedView, StateType, TeamId, User, UserId, ViewId, ViewPreferences,
+    WorkflowState,
 };
+use crate::non_empty::NonEmpty;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Fixture {
@@ -32,6 +34,8 @@ pub struct Fixture {
     pub issues: Vec<IssueSummary>,
     #[serde(default)]
     pub saved_view_issues: std::collections::HashMap<ViewId, Vec<IssueSummary>>,
+    #[serde(default)]
+    pub saved_view_preferences: std::collections::HashMap<ViewId, ViewPreferences>,
     #[serde(default)]
     pub details: Vec<IssueDetail>,
 }
@@ -59,35 +63,73 @@ impl FixtureClient {
     }
 }
 
-fn matches(issue: &IssueSummary, filter: &IssueFilter) -> bool {
+fn matches(issue: &IssueSummary, filter: &IssueFilter, issues: &[IssueSummary]) -> bool {
     let state_type = &issue.state.state_type;
 
-    if filter.assigned_to_me
-        && !issue
-            .assignee
-            .as_ref()
-            .is_some_and(|assignee| assignee.is_me)
-    {
-        return false;
+    match filter {
+        IssueFilter::Ids(ids) => ids.iter().any(|id| *id == issue.id),
+        IssueFilter::Terms(terms) => {
+            !(filter.leaves_out_finished() && state_type.is_closed())
+                && terms.iter().all(|term| match term {
+                    FilterTerm::Under(roots) => under(issue, roots, issues),
+                    FilterTerm::Match { negated, field } => {
+                        satisfies(issue, field) != *negated
+                            && !(filter.unplanned_stays_unfinished()
+                                && !*negated
+                                && matches!(field, FilterField::Cycle(_))
+                                && state_type.is_closed())
+                    }
+                })
+        }
     }
+}
 
-    if !filter.state_types_in.is_empty() && !filter.state_types_in.contains(state_type) {
-        return false;
+fn under(issue: &IssueSummary, roots: &NonEmpty<IssueNumber>, issues: &[IssueSummary]) -> bool {
+    std::iter::successors(issue.parent.as_ref(), |parent| {
+        issues
+            .iter()
+            .find(|other| other.id == parent.id)
+            .and_then(|other| other.parent.as_ref())
+    })
+    .any(|parent| {
+        roots
+            .iter()
+            .any(|root| root.to_string() == parent.identifier)
+    })
+}
+
+fn satisfies(issue: &IssueSummary, field: &FilterField) -> bool {
+    let assignee = issue.assignee.as_ref();
+
+    match field {
+        FilterField::State(names) => names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&issue.state.name)),
+        FilterField::Type(types) => types.contains(&issue.state.state_type),
+        FilterField::Priority(priorities) => priorities.contains(&issue.priority),
+        FilterField::Assignee(people) => people.iter().any(|who| match who {
+            AssigneeRef::Me => assignee.is_some_and(|user| user.is_me),
+            AssigneeRef::Nobody => assignee.is_none(),
+            AssigneeRef::Named(name) => assignee.is_some_and(|user| {
+                user.display_name
+                    .to_lowercase()
+                    .contains(&name.to_lowercase())
+            }),
+        }),
+        FilterField::Label(names) => names.iter().any(|name| {
+            issue
+                .labels
+                .iter()
+                .any(|label| label.name.eq_ignore_ascii_case(name))
+        }),
+        FilterField::Team(keys) => keys.iter().any(|key| {
+            issue
+                .identifier
+                .split_once('-')
+                .is_some_and(|(team, _)| team.eq_ignore_ascii_case(key))
+        }),
+        FilterField::Cycle(cycles) => cycles.contains(&CycleRef::Unplanned),
     }
-
-    if filter.state_types_not_in.contains(state_type) {
-        return false;
-    }
-
-    if filter
-        .team
-        .as_ref()
-        .is_some_and(|team| team != &issue.team_id)
-    {
-        return false;
-    }
-
-    true
 }
 
 fn state(name: &str, state_type: StateType) -> WorkflowState {
@@ -143,6 +185,7 @@ fn summary(
         branch_name: format!("dan/{}", identifier.to_lowercase()),
         team_id: team_for(identifier),
         updated_at: "2026-07-15T09:00:00Z".into(),
+        parent: None,
     }
 }
 
@@ -325,24 +368,41 @@ oven-ctl --set-target 430
         branch_name: "dan/dan2-7".into(),
         team_id: TeamId::from_raw("t_pizza"),
         updated_at: "2026-07-16T18:40:00Z".into(),
+        parent: None,
+        children: Vec::new(),
+        pull_requests: Vec::new(),
     }];
+
+    let find = |id: &str| issues.iter().find(|issue| issue.id.as_str() == id).cloned();
 
     let notifications = vec![
         NotificationItem {
+            id: NotificationId::from_raw("n_g1"),
             title: "New comment on DAN2-7 (wood-fired oven)".into(),
-            issue_id: Some(IssueId::from_raw("i1")),
+            what: "danniiee replied".into(),
+            issue: find("i1"),
+            comment_id: Some(CommentId::from_raw("c1a")),
+            created_at: "2026-07-16T10:02:00Z".into(),
             is_read: false,
             grouping_key: "g1".into(),
         },
         NotificationItem {
+            id: NotificationId::from_raw("n_g2"),
             title: "You were assigned DAN-10 (sprinkle dispenser jams)".into(),
-            issue_id: Some(IssueId::from_raw("i2")),
+            what: "danniiee assigned you".into(),
+            issue: find("i2"),
+            comment_id: None,
+            created_at: "2026-07-15T12:00:00Z".into(),
             is_read: false,
             grouping_key: "g2".into(),
         },
         NotificationItem {
+            id: NotificationId::from_raw("n_g3"),
             title: "DAN2-5 moved to Backlog (pineapple debate)".into(),
-            issue_id: Some(IssueId::from_raw("i6")),
+            what: "danniiee status changed".into(),
+            issue: find("i6"),
+            comment_id: None,
+            created_at: "2026-07-14T08:00:00Z".into(),
             is_read: true,
             grouping_key: "g3".into(),
         },
@@ -352,14 +412,17 @@ oven-ctl --set-target 430
         SavedView {
             id: ViewId::from_raw("v_urgent"),
             name: "Urgent & unassigned".into(),
+            slug: "1a".into(),
         },
         SavedView {
             id: ViewId::from_raw("v_oven"),
             name: "Oven incidents".into(),
+            slug: "2b".into(),
         },
         SavedView {
             id: ViewId::from_raw("v_menu"),
             name: "Menu ideas".into(),
+            slug: "3c".into(),
         },
     ];
 
@@ -390,6 +453,33 @@ oven-ctl --set-target 430
         saved_views,
         issues,
         saved_view_issues,
+        saved_view_preferences: Default::default(),
         details,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unplanned_cycle_term_matches_only_unfinished_issues(
+    ) -> Result<(), crate::api::FilterError> {
+        let fixture = sample_fixture();
+        let mut done = fixture.issues.clone();
+
+        for issue in &mut done {
+            issue.state.state_type = StateType::Completed;
+        }
+
+        let found = |text| {
+            IssueFilter::parse(text)
+                .map(|filter| done.iter().any(|issue| matches(issue, &filter, &done)))
+        };
+
+        assert!(!found("cycle:none,current")?);
+        assert!(found("type:completed cycle:none,current")?);
+
+        Ok(())
     }
 }

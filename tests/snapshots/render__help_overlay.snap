@@ -2,27 +2,27 @@
 source: tests/render.rs
 expression: "render_to_string(&mut app, 84, 24)"
 ---
-┌Assigned to me 1/3────────────┐┌Preview───────────────────────────────────────────┐
-│⠋  Loading…                   ││No issue selected                                 │
-│                              ││                                                  │
-│                              ││                                                  │
-│                       ┌Keybindings───────────────────────┐                       │
-│                       │Local                             │                       │
-│                       │      j/↓  move                   │                       │
-│                       │        ]  view                   │                       │
-│                       │enter/l/→  open                   │                       │
-│                       │        /  find                   │                       │
-│                       │        n  next match             │                       │
-│                       │        o  browser                │                       │
-│                       │        y  yank                   │                       │
-└───────────────────────│        r  reload                 │                       │
-┌Recently viewed────────│Global                            │                       │
-│Issues you open land he│        g  go to                  │                       │
-└───────────────────────│        w  workspaces             │                       │
-┌Saved Views────────────│        !  problems               │                       │
-│⠋  Loading…            │      tab  panel                  │                       │
-└───────────────────────└──────────────────────────────────┘                       │
-┌Teams─────────────────────────┐│                                                  │
-│⠋  Loading…                   ││                                                  │
-└──────────────────────────────┘└──────────────────────────────────────────────────┘
- j move   tab section   enter run   esc close                    Test · connecting…
+╭1 [ Assigned │ My cycle ]───────────╮╭Assigned────────────────────────────────────╮
+╭Keys──────────────────────────────────────────────────────────────────────────────╮
+│ > █                                                                              │
+│                                                                                  │
+│ On Assigned                           Getting around                             │
+│      v  change grouping, sorting       1 2 3  the panel with that number         │
+│      U  mark all here as seen            tab  next panel on the left             │
+│      r  reload                           [ ]  previous / next tab                │
+│                                        enter  into the main panel                │
+│                                          esc  back to the list                   │
+│                                            m  flip ticket / conversation         │
+│                                          J K  scroll it from the list            │
+│                                            a  next new thing                     │
+│                                           go  open any ticket or view            │
+│                                       ctrl-o  recently viewed                    │
+│                                       Anywhere                                   │
+│                                            z  full screen on / off               │
+│                                            T  set up tabs and panels             │
+│                                            /  find here                          │
+│                                           gs  search every ticket                │
+│                                            w  workspaces                         │
+│                                            !  problems                           │
+│                                            q  quit                               │
+╰──────────────────────────────────────────────────────────────────────────────────╯

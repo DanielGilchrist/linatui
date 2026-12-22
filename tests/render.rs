@@ -1,25 +1,23 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use linear_tui::api::fixture::FixtureClient;
 use linear_tui::api::prelude::*;
-use linear_tui::api::{Credential, ImageUrl, IssueRef, TeamId, Timestamp, ViewId};
+use linear_tui::api::{Credential, ImageUrl, TeamId, Timestamp};
 use linear_tui::api::{Label, LabelId, Rgb};
 use linear_tui::store::Account;
 use linear_tui::tui::app::{Activity, App};
 use linear_tui::tui::cache::Remote;
-use linear_tui::tui::feed::{Feed, FeedKey, FeedRequest};
-use linear_tui::tui::focus::{DetailFocus, LeftPanel, Origin};
+use linear_tui::tui::feed::FeedRequest;
 use linear_tui::tui::message::{
     Commands, Effect, EncodeImage, FailureTarget, ImageCommand, Message, RequestError,
 };
 use linear_tui::tui::render::image::EncodeFailure;
 use linear_tui::tui::update::{apply, handle_key};
-use linear_tui::tui::view::ViewKind;
 use linear_tui::tui::{render_styled_to_string, render_to_string};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn edit(app: &mut App, field: char) {
-    handle_key(app, KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+    press_key(app, 'e');
     handle_key(app, KeyEvent::new(KeyCode::Char(field), KeyModifiers::NONE));
 }
 
@@ -100,7 +98,7 @@ async fn deliver(app: &mut App, client: &FixtureClient, url: &ImageUrl) -> TestR
 }
 
 fn expand_images(app: &mut App) {
-    handle_key(app, KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
+    press_key(app, 't');
 }
 
 fn sign_in(app: &mut App) {
@@ -112,78 +110,45 @@ fn sign_in(app: &mut App) {
     assert!(app.session.activate("ws"));
 }
 
-async fn home_app(client: &FixtureClient, view: usize) -> TestResult<App> {
-    let mut app = App::new();
-    sign_in(&mut app);
-    app.now = Timestamp::from("2026-07-16T21:00:00Z");
-    app.workspace.session = Remote::ready(client.session().await?, app.now);
-    app.ui.view_state.select(Some(view));
-    match &app.active_view().kind {
-        ViewKind::Issues(filter) => {
-            let page = client.issues(&filter.clone(), None).await?;
-            app.workspace
-                .feeds
-                .insert(FeedKey::Issues(filter.clone()), Feed::ready(page, app.now));
-        }
-        ViewKind::Inbox => {
-            let page = client.notifications(None).await?;
-            app.workspace.inbox = Feed::ready(page, app.now);
-        }
-    }
-
-    Ok(app)
-}
-
-async fn load_view(app: &mut App, client: &FixtureClient, id: &ViewId) -> TestResult {
-    let page = client.custom_view_issues(id, None).await?;
-    apply(
-        app,
-        Message::FeedLoaded {
-            key: FeedKey::View(id.clone()),
-            request: FeedRequest::Refresh,
-            page,
-        },
-    );
-
-    Ok(())
-}
-
-async fn opened_detail_app(client: &FixtureClient) -> TestResult<App> {
-    let mut app = home_app(client, 0).await?;
-    if let Some(detail) = client.issue_detail(&IssueRef::parse("DAN2-7")).await? {
-        app.open_detail_focus(DetailFocus::reading(
-            detail.id.clone(),
-            Origin::Panel(LeftPanel::MyWork),
-        ));
-        app.workspace.set_detail(detail, app.now);
-    }
-
-    Ok(app)
-}
-
 #[tokio::test]
 async fn reactions_overlay_shows_current_and_add_sections() -> TestResult {
     let client = FixtureClient::sample();
     let mut app = opened_detail_app(&client).await?;
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('+'), KeyModifiers::NONE),
-    );
+    press_key(&mut app, '+');
     insta::assert_snapshot!(render_to_string(&mut app, 90, 22));
 
     Ok(())
 }
 
-async fn saved_views_app(client: &FixtureClient) -> TestResult<App> {
+async fn home_app(client: &FixtureClient) -> TestResult<App> {
     let mut app = App::new();
     sign_in(&mut app);
     app.now = Timestamp::from("2026-07-16T21:00:00Z");
-    app.workspace.session = Remote::ready(client.session().await?, app.now);
-    app.focus_panel(LeftPanel::SavedViews);
-    apply(
-        &mut app,
-        Message::CustomViewsLoaded(client.custom_views().await?),
-    );
+
+    let commands = linear_tui::tui::update::initial_commands(&mut app);
+    linear_tui::tui::run::settle(&mut app, client, commands.into()).await;
+    let shown = linear_tui::tui::update::show_current(&mut app);
+    linear_tui::tui::run::settle(&mut app, client, shown).await;
+
+    Ok(app)
+}
+
+async fn opened_detail_app(client: &FixtureClient) -> TestResult<App> {
+    let mut app = home_app(client).await?;
+    press_key(&mut app, '\n');
+
+    Ok(app)
+}
+
+async fn app_after(client: &FixtureClient, keys: &str) -> TestResult<App> {
+    let mut app = home_app(client).await?;
+
+    for c in keys.chars() {
+        let pressed = handle_key(&mut app, key_event(c));
+        linear_tui::tui::run::settle(&mut app, client, pressed).await;
+        let commands = linear_tui::tui::update::show_current(&mut app);
+        linear_tui::tui::run::settle(&mut app, client, commands).await;
+    }
 
     Ok(app)
 }
@@ -191,7 +156,7 @@ async fn saved_views_app(client: &FixtureClient) -> TestResult<App> {
 #[tokio::test]
 async fn assigned_to_me_view() -> TestResult {
     let client = FixtureClient::sample();
-    let mut app = home_app(&client, 0).await?;
+    let mut app = home_app(&client).await?;
     insta::assert_snapshot!(render_to_string(&mut app, 110, 16));
 
     Ok(())
@@ -200,7 +165,7 @@ async fn assigned_to_me_view() -> TestResult {
 #[tokio::test]
 async fn a_refreshing_session_still_shows_an_error_in_the_footer() -> TestResult {
     let client = FixtureClient::sample();
-    let mut app = home_app(&client, 0).await?;
+    let mut app = home_app(&client).await?;
     app.session.begin_refresh(app.now);
     app.ui.status = Some(linear_tui::tui::status::Status::Error(
         "linear returned http 500".into(),
@@ -232,133 +197,9 @@ async fn a_first_run_with_no_account_is_not_shown_as_connected() -> TestResult {
 }
 
 #[tokio::test]
-async fn in_progress_view() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = home_app(&client, 1).await?;
-    insta::assert_snapshot!(render_to_string(&mut app, 110, 16));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn inbox_view() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = home_app(&client, 2).await?;
-    insta::assert_snapshot!(render_to_string(&mut app, 110, 12));
-
-    Ok(())
-}
-
-#[tokio::test]
 async fn issue_detail() -> TestResult {
     let client = FixtureClient::sample();
     let mut app = opened_detail_app(&client).await?;
-    insta::assert_snapshot!(render_to_string(&mut app, 110, 26));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn saved_views_list() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = saved_views_app(&client).await?;
-    let id = app
-        .workspace
-        .saved_views
-        .selected_view()
-        .ok_or("no saved view is selected")?
-        .id
-        .clone();
-    load_view(&mut app, &client, &id).await?;
-    insta::assert_snapshot!(render_to_string(&mut app, 110, 16));
-
-    Ok(())
-}
-
-async fn open_view_app(client: &FixtureClient) -> TestResult<App> {
-    let mut app = saved_views_app(client).await?;
-    let id = app
-        .workspace
-        .saved_views
-        .selected_view()
-        .ok_or("no saved view is selected")?
-        .id
-        .clone();
-    handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    load_view(&mut app, client, &id).await?;
-
-    Ok(app)
-}
-
-#[tokio::test]
-async fn view_in_right_pane() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = open_view_app(&client).await?;
-    insta::assert_snapshot!(render_to_string(&mut app, 110, 26));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn view_zoomed() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = open_view_app(&client).await?;
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE),
-    );
-    insta::assert_snapshot!(render_to_string(&mut app, 110, 26));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_truncated_view_marks_the_count_with_a_plus() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = saved_views_app(&client).await?;
-    let id = app
-        .workspace
-        .saved_views
-        .selected_view()
-        .ok_or("no saved view is selected")?
-        .id
-        .clone();
-    handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    let items = client.custom_view_issues(&id, None).await?.items;
-    apply(
-        &mut app,
-        Message::FeedLoaded {
-            key: FeedKey::View(id),
-            request: FeedRequest::Refresh,
-            page: linear_tui::api::Page {
-                items,
-                next: Some(linear_tui::api::Cursor("more".into())),
-            },
-        },
-    );
-
-    let out = render_to_string(&mut app, 110, 26);
-    assert!(
-        out.contains("+ issues"),
-        "a truncated page did not mark the count:\n{out}"
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn view_grouped_by_priority() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = open_view_app(&client).await?;
-    // v then g cycles group status -> priority
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
-    );
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
-    );
     insta::assert_snapshot!(render_to_string(&mut app, 110, 26));
 
     Ok(())
@@ -378,27 +219,9 @@ async fn comments_mode_scrolls_the_selected_comment_to_the_top() -> TestResult {
     let client = FixtureClient::sample();
     let mut app = opened_detail_app(&client).await?;
 
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE),
-    );
+    press_key(&mut app, 'm');
 
     insta::assert_snapshot!(render_to_string(&mut app, 90, 20));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn detail_view_keeps_the_source_panel_expanded() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = opened_detail_app(&client).await?;
-
-    let out = render_to_string(&mut app, 110, 26);
-
-    assert!(
-        out.contains("DAN2-2"),
-        "My Work collapsed while viewing a detail:\n{out}"
-    );
 
     Ok(())
 }
@@ -407,7 +230,10 @@ async fn detail_view_keeps_the_source_panel_expanded() -> TestResult {
 async fn loading_placeholder() -> TestResult {
     let mut app = App::new();
     sign_in(&mut app);
-    let key = app.active_feed_key().ok_or("no active feed")?;
+    let key = app
+        .workspace
+        .feed_key(&app.here().show)
+        .ok_or("no active feed")?;
     app.workspace
         .feeds
         .get_or_default(&key)
@@ -418,115 +244,10 @@ async fn loading_placeholder() -> TestResult {
 }
 
 #[tokio::test]
-async fn teams_panel_focused_expands() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = home_app(&client, 0).await?;
-    app.focus_panel(LeftPanel::Teams);
-    insta::assert_snapshot!(render_to_string(&mut app, 84, 24));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn team_surface_shows_its_mode() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = home_app(&client, 0).await?;
-    app.focus_panel(LeftPanel::Teams);
-    apply(
-        &mut app,
-        Message::TeamsLoaded {
-            teams: client.teams().await?,
-        },
-    );
-
-    handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-
-    let filter = match app.view().map(|view| view.key()) {
-        Some(FeedKey::Issues(filter)) => filter,
-        other => return Err(format!("expected a team feed, got {other:?}").into()),
-    };
-    let page = client.issues(&filter, None).await?;
-    app.workspace
-        .feeds
-        .insert(FeedKey::Issues(filter), Feed::ready(page, app.now));
-
-    insta::assert_snapshot!(render_to_string(&mut app, 84, 24));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn team_triage_mode_shows_unrouted_issues() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = home_app(&client, 0).await?;
-    app.focus_panel(LeftPanel::Teams);
-    apply(
-        &mut app,
-        Message::TeamsLoaded {
-            teams: client.teams().await?,
-        },
-    );
-
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
-    );
-    handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE),
-    );
-
-    let filter = match app.view().map(|view| view.key()) {
-        Some(FeedKey::Issues(filter)) => filter,
-        other => return Err(format!("expected a team feed, got {other:?}").into()),
-    };
-    let page = client.issues(&filter, None).await?;
-    app.workspace
-        .feeds
-        .insert(FeedKey::Issues(filter), Feed::ready(page, app.now));
-
-    insta::assert_snapshot!(render_to_string(&mut app, 84, 24));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn teams_panel_loading() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = home_app(&client, 0).await?;
-    app.focus_panel(LeftPanel::Teams);
-    app.workspace.teams.teams.begin();
-    insta::assert_snapshot!(render_to_string(&mut app, 84, 24));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn teams_panel_failed() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = home_app(&client, 0).await?;
-    app.focus_panel(LeftPanel::Teams);
-    apply(
-        &mut app,
-        Message::Failed {
-            target: FailureTarget::Teams,
-            error: RequestError::Other("Linear is unreachable".into()),
-        },
-    );
-    insta::assert_snapshot!(render_to_string(&mut app, 84, 24));
-
-    Ok(())
-}
-
-#[tokio::test]
 async fn help_overlay() -> TestResult {
     let mut app = App::new();
     sign_in(&mut app);
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
-    );
+    press_key(&mut app, '?');
     insta::assert_snapshot!(render_to_string(&mut app, 84, 24));
 
     Ok(())
@@ -603,13 +324,10 @@ async fn assign_picker_search_results() -> TestResult {
 
     edit(&mut app, 'a');
     for key in ['/', 'a'] {
-        handle_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE),
-        );
+        press_key(&mut app, key);
     }
 
-    handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    press_key(&mut app, '\n');
 
     let users = client.search_users("a").await?;
 
@@ -631,10 +349,7 @@ async fn comment_editor_overlay() -> TestResult {
     let client = FixtureClient::sample();
     let mut app = opened_detail_app(&client).await?;
 
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
-    );
+    press_key(&mut app, 'c');
     let script = "Checked the damper.\nSpring tension looks off, ordering a replacement.";
     for c in script.chars() {
         let key = match c {
@@ -654,10 +369,7 @@ async fn mention_autocomplete_popup() -> TestResult {
     let client = FixtureClient::sample();
     let mut app = opened_detail_app(&client).await?;
 
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
-    );
+    press_key(&mut app, 'c');
     let members = client.team_members(&TeamId::from_raw("t_pizza")).await?;
     apply(
         &mut app,
@@ -666,10 +378,7 @@ async fn mention_autocomplete_popup() -> TestResult {
             members,
         },
     );
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('@'), KeyModifiers::NONE),
-    );
+    press_key(&mut app, '@');
 
     insta::assert_snapshot!(render_to_string(&mut app, 90, 24));
 
@@ -680,56 +389,7 @@ async fn mention_autocomplete_popup() -> TestResult {
 async fn go_prefix_overlay() -> TestResult {
     let mut app = App::new();
     sign_in(&mut app);
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
-    );
-    insta::assert_snapshot!(render_to_string(&mut app, 84, 16));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn jump_input_overlay() -> TestResult {
-    let mut app = App::new();
-    sign_in(&mut app);
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
-    );
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE),
-    );
-    for c in "DAN2-7".chars() {
-        handle_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
-        );
-    }
-    insta::assert_snapshot!(render_to_string(&mut app, 84, 16));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn jump_input_scrolls_to_keep_a_long_url_cursor_visible() -> TestResult {
-    let mut app = App::new();
-    sign_in(&mut app);
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
-    );
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE),
-    );
-    for c in "https://linear.app/dans-donuts/issue/DAN2-7/wood-fired-oven".chars() {
-        handle_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
-        );
-    }
+    press_key(&mut app, 'g');
     insta::assert_snapshot!(render_to_string(&mut app, 84, 16));
 
     Ok(())
@@ -738,17 +398,11 @@ async fn jump_input_scrolls_to_keep_a_long_url_cursor_visible() -> TestResult {
 #[tokio::test]
 async fn local_find_bar() -> TestResult {
     let client = FixtureClient::sample();
-    let mut app = home_app(&client, 0).await?;
+    let mut app = home_app(&client).await?;
 
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
-    );
+    press_key(&mut app, '/');
     for c in "oven".chars() {
-        handle_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
-        );
+        press_key(&mut app, c);
     }
 
     insta::assert_snapshot!(render_to_string(&mut app, 100, 14));
@@ -759,52 +413,14 @@ async fn local_find_bar() -> TestResult {
 #[tokio::test]
 async fn active_search_bar() -> TestResult {
     let client = FixtureClient::sample();
-    let mut app = home_app(&client, 0).await?;
+    let mut app = home_app(&client).await?;
 
     for key in ['/', 'i', 'n', ' ', 'p'] {
-        handle_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE),
-        );
+        press_key(&mut app, key);
     }
-    handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    press_key(&mut app, '\n');
 
     insta::assert_snapshot!(render_to_string(&mut app, 100, 14));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn search_results_overlay() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = home_app(&client, 0).await?;
-
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
-    );
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
-    );
-    for c in "oven".chars() {
-        handle_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
-        );
-    }
-    handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    let page = client.search_issues("oven", None).await?;
-    apply(
-        &mut app,
-        Message::FeedLoaded {
-            key: FeedKey::Search("oven".to_string()),
-            request: FeedRequest::Refresh,
-            page,
-        },
-    );
-
-    insta::assert_snapshot!(render_to_string(&mut app, 100, 20));
 
     Ok(())
 }
@@ -824,7 +440,7 @@ async fn confirm_dialog() -> TestResult {
         },
     );
     handle_key(&mut app, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    press_key(&mut app, '\n');
 
     insta::assert_snapshot!(render_to_string(&mut app, 100, 20));
 
@@ -832,31 +448,9 @@ async fn confirm_dialog() -> TestResult {
 }
 
 #[tokio::test]
-async fn detail_viewport_is_the_pane_height_minus_border() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = opened_detail_app(&client).await?;
-    let _ = render_to_string(&mut app, 110, 26);
-    // right pane = body (26 - 1 footer) = 25, minus 2 for the border.
-    assert_eq!(app.ui.viewport, 23);
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn view_surface_viewport_accounts_for_the_group_sort_header() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = open_view_app(&client).await?;
-    let _ = render_to_string(&mut app, 110, 26);
-    // right pane 25, minus 2 border, minus the 3-row group/sort header.
-    assert_eq!(app.ui.viewport, 20);
-
-    Ok(())
-}
-
-#[tokio::test]
 async fn styled_assigned_view() -> TestResult {
     let client = FixtureClient::sample();
-    let mut app = home_app(&client, 0).await?;
+    let mut app = home_app(&client).await?;
     insta::assert_snapshot!(render_styled_to_string(&mut app, 110, 16));
 
     Ok(())
@@ -866,32 +460,6 @@ async fn styled_assigned_view() -> TestResult {
 async fn styled_issue_detail() -> TestResult {
     let client = FixtureClient::sample();
     let mut app = opened_detail_app(&client).await?;
-    insta::assert_snapshot!(render_styled_to_string(&mut app, 110, 26));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn styled_view_in_right_pane() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = open_view_app(&client).await?;
-    insta::assert_snapshot!(render_styled_to_string(&mut app, 110, 26));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn styled_view_grouped_by_priority() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = open_view_app(&client).await?;
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
-    );
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
-    );
     insta::assert_snapshot!(render_styled_to_string(&mut app, 110, 26));
 
     Ok(())
@@ -918,16 +486,10 @@ async fn styled_status_picker_overlay() -> TestResult {
 #[tokio::test]
 async fn styled_local_find_bar() -> TestResult {
     let client = FixtureClient::sample();
-    let mut app = home_app(&client, 0).await?;
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
-    );
+    let mut app = home_app(&client).await?;
+    press_key(&mut app, '/');
     for c in "oven".chars() {
-        handle_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
-        );
+        press_key(&mut app, c);
     }
     insta::assert_snapshot!(render_styled_to_string(&mut app, 100, 14));
 
@@ -938,10 +500,7 @@ async fn styled_local_find_bar() -> TestResult {
 async fn styled_help_overlay() -> TestResult {
     let mut app = App::new();
     sign_in(&mut app);
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
-    );
+    press_key(&mut app, '?');
     insta::assert_snapshot!(render_styled_to_string(&mut app, 84, 24));
 
     Ok(())
@@ -951,10 +510,7 @@ async fn styled_help_overlay() -> TestResult {
 async fn styled_comment_editor_overlay() -> TestResult {
     let client = FixtureClient::sample();
     let mut app = opened_detail_app(&client).await?;
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
-    );
+    press_key(&mut app, 'c');
     let members = client.team_members(&TeamId::from_raw("t_pizza")).await?;
     apply(
         &mut app,
@@ -963,10 +519,7 @@ async fn styled_comment_editor_overlay() -> TestResult {
             members,
         },
     );
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('@'), KeyModifiers::NONE),
-    );
+    press_key(&mut app, '@');
     insta::assert_snapshot!(render_styled_to_string(&mut app, 90, 24));
 
     Ok(())
@@ -976,10 +529,7 @@ async fn styled_comment_editor_overlay() -> TestResult {
 async fn styled_reactions_overlay() -> TestResult {
     let client = FixtureClient::sample();
     let mut app = opened_detail_app(&client).await?;
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('+'), KeyModifiers::NONE),
-    );
+    press_key(&mut app, '+');
     insta::assert_snapshot!(render_styled_to_string(&mut app, 90, 22));
 
     Ok(())
@@ -989,24 +539,8 @@ async fn styled_reactions_overlay() -> TestResult {
 async fn styled_workspaces_overlay() -> TestResult {
     let mut app = App::new();
     sign_in(&mut app);
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE),
-    );
+    press_key(&mut app, 'w');
     insta::assert_snapshot!(render_styled_to_string(&mut app, 84, 20));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn styled_menu_overlay() -> TestResult {
-    let mut app = App::new();
-    sign_in(&mut app);
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
-    );
-    insta::assert_snapshot!(render_styled_to_string(&mut app, 84, 24));
 
     Ok(())
 }
@@ -1016,10 +550,7 @@ async fn styled_mention_autocomplete_popup() -> TestResult {
     let client = FixtureClient::sample();
     let mut app = opened_detail_app(&client).await?;
 
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
-    );
+    press_key(&mut app, 'c');
     let members = client.team_members(&TeamId::from_raw("t_pizza")).await?;
     apply(
         &mut app,
@@ -1028,10 +559,7 @@ async fn styled_mention_autocomplete_popup() -> TestResult {
             members,
         },
     );
-    handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('@'), KeyModifiers::NONE),
-    );
+    press_key(&mut app, '@');
 
     insta::assert_snapshot!(render_styled_to_string(&mut app, 90, 24));
 
@@ -1053,7 +581,7 @@ async fn styled_confirm_dialog() -> TestResult {
         },
     );
     handle_key(&mut app, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    press_key(&mut app, '\n');
 
     insta::assert_snapshot!(render_styled_to_string(&mut app, 100, 20));
 
@@ -1061,27 +589,11 @@ async fn styled_confirm_dialog() -> TestResult {
 }
 
 #[tokio::test]
-async fn styled_teams_panel() -> TestResult {
-    let client = FixtureClient::sample();
-    let mut app = home_app(&client, 0).await?;
-    app.focus_panel(LeftPanel::Teams);
-    apply(
-        &mut app,
-        Message::TeamsLoaded {
-            teams: client.teams().await?,
-        },
-    );
-    insta::assert_snapshot!(render_styled_to_string(&mut app, 84, 24));
-
-    Ok(())
-}
-
-#[tokio::test]
 async fn only_label_chips_may_carry_raw_rgb() -> TestResult {
     let client = FixtureClient::sample();
-    let mut app = home_app(&client, 2).await?;
+    let mut app = app_after(&client, "2T").await?;
 
-    let frame = render_styled_to_string(&mut app, 110, 16);
+    let frame = render_styled_to_string(&mut app, 110, 30);
 
     assert!(
         !frame.contains("Rgb("),
@@ -1147,7 +659,7 @@ async fn a_sliver_of_an_image_still_renders() -> TestResult {
 
     expand_images(&mut app);
 
-    let frame = render_to_string(&mut app, 90, 12);
+    let frame = render_to_string(&mut app, 90, 16);
 
     assert!(
         frame.contains("┌oven trace"),
@@ -1221,10 +733,7 @@ async fn scrolling_past_an_image_does_not_re_encode_it() -> TestResult {
     let mut extra = 0;
 
     for _ in 0..12 {
-        handle_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
-        );
+        press_key(&mut app, 'j');
         extra += settle(&mut app, 90, 20)?.encodes;
     }
 
@@ -1257,10 +766,7 @@ async fn an_image_scrolled_half_off_the_top_still_encodes_once() -> TestResult {
     let mut extra = 0;
 
     for _ in 0..30 {
-        handle_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
-        );
+        press_key(&mut app, 'j');
         extra += settle(&mut app, 90, 20)?.encodes;
     }
 
@@ -1421,8 +927,19 @@ async fn the_gallery_says_so_when_its_image_leaves_the_issue() -> TestResult {
     Ok(())
 }
 
+fn key_event(c: char) -> KeyEvent {
+    let code = match c {
+        '\n' => KeyCode::Enter,
+        '\t' => KeyCode::Tab,
+        '\u{1b}' => KeyCode::Esc,
+        _ => KeyCode::Char(c),
+    };
+
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
 fn press_key(app: &mut App, c: char) {
-    handle_key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    handle_key(app, key_event(c));
 }
 
 fn several_accounts() -> App {
@@ -1563,4 +1080,193 @@ fn workspaces_overlay_shows_each_accounts_checked_status() {
     }
 
     insta::assert_snapshot!(render_to_string(&mut app, 100, 22));
+}
+
+#[tokio::test]
+async fn wide_shows_ticket_and_conversation_side_by_side() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut app = app_after(&client, "").await?;
+    insta::assert_snapshot!(render_to_string(&mut app, 160, 40));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn inbox_leads_with_the_comment_that_notified_you() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut app = app_after(&client, "3").await?;
+    insta::assert_snapshot!(render_to_string(&mut app, 110, 40));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_way_back_is_written_on_the_panel() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut app = app_after(&client, "3\nm").await?;
+    insta::assert_snapshot!(render_to_string(&mut app, 90, 30));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_filtered_tab_is_temporary() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut app = app_after(&client, "goassignee:nobody\n").await?;
+    insta::assert_snapshot!(render_to_string(&mut app, 110, 26));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_open_picker_lists_what_matches() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut app = app_after(&client, "gokit").await?;
+    insta::assert_snapshot!(render_to_string(&mut app, 100, 26));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_open_picker_explains_a_bad_filter() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut app = app_after(&client, "gocolour:red").await?;
+    insta::assert_snapshot!(render_to_string(&mut app, 100, 26));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_setup_menu() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut app = app_after(&client, "T").await?;
+    insta::assert_snapshot!(render_to_string(&mut app, 100, 30));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn grouped_by_priority() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut app = app_after(&client, "vg").await?;
+    insta::assert_snapshot!(render_to_string(&mut app, 110, 26));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn zoomed() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut app = app_after(&client, "z").await?;
+    insta::assert_snapshot!(render_to_string(&mut app, 110, 26));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_queue() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut app = app_after(&client, "j 2").await?;
+    insta::assert_snapshot!(render_to_string(&mut app, 110, 26));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn searching_the_help() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut app = app_after(&client, "?queue").await?;
+    insta::assert_snapshot!(render_to_string(&mut app, 84, 24));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn short_and_narrow_shows_only_the_ticket() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut app = app_after(&client, "\n").await?;
+    insta::assert_snapshot!(render_to_string(&mut app, 60, 20));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn styled_inbox() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut app = app_after(&client, "3").await?;
+    insta::assert_snapshot!(render_styled_to_string(&mut app, 110, 30));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn styled_wide_conversation() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut app = app_after(&client, "m").await?;
+    insta::assert_snapshot!(render_styled_to_string(&mut app, 160, 30));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn styled_setup_menu() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut app = app_after(&client, "T").await?;
+    insta::assert_snapshot!(render_styled_to_string(&mut app, 100, 30));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_panics_at_any_size() -> TestResult {
+    let client = FixtureClient::sample();
+    let sizes = [
+        (1, 1),
+        (12, 3),
+        (40, 12),
+        (60, 20),
+        (80, 24),
+        (84, 50),
+        (116, 40),
+        (300, 90),
+    ];
+
+    for keys in [
+        "", "3", "\n", "T", "go", "?", "?que", "mjjk", "]jz", "\nz", "3m", "w", "!", "\nc", "+",
+        "g",
+    ] {
+        let mut app = app_after(&client, keys).await?;
+
+        for (width, height) in sizes {
+            render_to_string(&mut app, width, height);
+        }
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn panels_stay_put_when_tabs_and_focus_change() -> TestResult {
+    let client = FixtureClient::sample();
+    let mut borders = Vec::new();
+
+    for keys in ["", "]", "2", "3"] {
+        let mut app = app_after(&client, keys).await?;
+        let frame = render_to_string(&mut app, 160, 44);
+        let rows: Vec<usize> = frame
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.starts_with('╭'))
+            .map(|(row, _)| row)
+            .collect();
+
+        borders.push(rows);
+    }
+
+    assert!(
+        borders.windows(2).all(|pair| pair.first() == pair.last()),
+        "{borders:?}"
+    );
+
+    Ok(())
 }

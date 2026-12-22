@@ -1,4 +1,4 @@
-use crate::api::TeamId;
+use crate::api::{IssueRef, NotificationTarget, TeamId};
 use crate::tui::accounts::AccountOrigin;
 use crate::tui::comments::ComposeRecovery;
 use crate::tui::feed::FeedKey;
@@ -35,7 +35,8 @@ pub enum FailureTarget {
     Inbox,
     CustomViews,
     Teams,
-    Detail,
+    Detail(IssueRef),
+    MarkNotifications(NotificationTarget),
     States { team_id: TeamId },
     Members { team_id: TeamId },
     UserSearch,

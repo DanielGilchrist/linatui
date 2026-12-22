@@ -1,5 +1,8 @@
 use super::FailureTarget;
-use crate::api::{CommentId, IssueId, IssueRef, IssueUpdate, ReactionId, ReactionTarget, TeamId};
+use crate::api::{
+    CommentId, IssueId, IssueRef, IssueUpdate, NotificationTarget, ReactionId, ReactionTarget,
+    TeamId,
+};
 use crate::tui::comments::{Compose, ComposeRecovery};
 use crate::tui::feed::{FeedKey, FeedRequest};
 use crate::tui::focus::Reveal;
@@ -13,6 +16,10 @@ pub enum ApiCommand {
     },
     LoadInboxFeed {
         request: FeedRequest,
+    },
+    MarkNotifications {
+        target: NotificationTarget,
+        read: bool,
     },
     LoadCustomViews,
     LoadTeams,
@@ -71,7 +78,10 @@ impl ApiCommand {
             ApiCommand::LoadInboxFeed { .. } => FailureTarget::Inbox,
             ApiCommand::LoadCustomViews => FailureTarget::CustomViews,
             ApiCommand::LoadTeams => FailureTarget::Teams,
-            ApiCommand::LoadDetail { .. } => FailureTarget::Detail,
+            ApiCommand::MarkNotifications { target, .. } => {
+                FailureTarget::MarkNotifications(target.clone())
+            }
+            ApiCommand::LoadDetail { target, .. } => FailureTarget::Detail(target.clone()),
             ApiCommand::LoadStates { team_id } => FailureTarget::States {
                 team_id: team_id.clone(),
             },

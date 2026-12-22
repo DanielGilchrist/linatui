@@ -2,15 +2,15 @@ use ratatui::{
     buffer::Buffer,
     layout::Rect,
     text::{Line, Span},
-    widgets::{Block, List, ListItem, ListState, Paragraph, StatefulWidget, Widget},
+    widgets::{List, ListItem, ListState, Paragraph, StatefulWidget, Widget},
 };
 
+use super::super::surfaces::frame_block;
 use super::super::theme::{self, Emphasis};
 
 pub struct StyledList<'a> {
     items: Vec<ListItem<'a>>,
     title: String,
-    title_line: Option<Line<'a>>,
     emphasis: Emphasis,
     state: Option<&'a mut ListState>,
     placeholder: Option<Line<'a>>,
@@ -22,17 +22,11 @@ impl<'a> StyledList<'a> {
         Self {
             items: Vec::new(),
             title: title.to_string(),
-            title_line: None,
             emphasis: Emphasis::Blurred,
             state: None,
             placeholder: None,
             position: None,
         }
-    }
-
-    pub fn title_line(mut self, line: Line<'a>) -> Self {
-        self.title_line = Some(line);
-        self
     }
 
     pub fn emphasis(mut self, emphasis: Emphasis) -> Self {
@@ -63,10 +57,7 @@ impl<'a> StyledList<'a> {
 
 impl Widget for StyledList<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let title = match self.title_line {
-            Some(line) => self.emphasis.blur_title(line),
-            None => Line::from(Span::styled(self.title.clone(), self.emphasis.title())),
-        };
+        let title = Span::styled(self.title.clone(), self.emphasis.title());
 
         let position_text = self.position.and_then(|(selected, total)| {
             if total == 0 {
@@ -77,9 +68,7 @@ impl Widget for StyledList<'_> {
             Some(format!(" {} of {} ", current, total))
         });
 
-        let mut block = Block::bordered()
-            .title(title)
-            .border_style(self.emphasis.border());
+        let mut block = frame_block(self.emphasis).title(title);
 
         if let Some(pos) = position_text {
             block = block.title_bottom(Span::styled(pos, theme::dim()));

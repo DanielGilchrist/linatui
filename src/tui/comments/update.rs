@@ -4,7 +4,7 @@ use super::{is_editor_submit, Compose, ComposeRecovery, Editor, EditorInput};
 use crate::api::{IssueId, TeamId};
 use crate::tui::app::App;
 use crate::tui::cache::Remote;
-use crate::tui::focus::{DetailView, Direction};
+use crate::tui::focus::Direction;
 use crate::tui::issue_edit::access_members;
 use crate::tui::message::{ApiCommand, Effect, Effects};
 use crate::tui::overlay::{Confirm, Overlay};
@@ -13,43 +13,29 @@ use crate::tui::update::input::is_plain;
 use crate::tui::update::issue::require;
 use crate::tui::update::{Outcome, Report};
 
-pub(crate) fn enter_comments(app: &mut App) -> Report {
-    if !app.has_comments() {
-        return Report::status(Status::NoComments);
+pub(crate) fn open_reply_editor(app: &mut App) -> Report {
+    let picked = app.comment_cursor().and_then(|selected| {
+        let detail = app.open_detail()?;
+        let parent_id = detail
+            .threaded_comments()
+            .get(selected)?
+            .comment
+            .reply_parent();
+
+        Some((detail.id.clone(), detail.team_id.clone(), parent_id))
+    });
+
+    match picked {
+        Some((issue_id, team_id, parent_id)) => {
+            open_editor(app, issue_id, Compose::Reply { parent_id }, team_id, None).into()
+        }
+        None => Report::status(Status::NoComments),
     }
-
-    let len = app.open_detail().map_or(0, |detail| detail.thread_len());
-    if let Some(view) = DetailView::comments(len) {
-        app.set_detail_view(view);
-    }
-
-    Effects::default().into()
-}
-
-pub(crate) fn open_reply_editor(app: &mut App) -> Effects {
-    let Some(detail) = app.open_detail() else {
-        return Effects::default();
-    };
-    let issue_id = detail.id.clone();
-    let team_id = detail.team_id.clone();
-    let Some(selected) = app.comment_cursor() else {
-        return Effects::default();
-    };
-    let Some(threaded) = detail
-        .threaded_comments()
-        .get(selected)
-        .map(|t| t.comment.reply_parent())
-    else {
-        return Effects::default();
-    };
-    let parent_id = threaded;
-
-    open_editor(app, issue_id, Compose::Reply { parent_id }, team_id, None)
 }
 
 pub(crate) fn open_edit_editor(app: &mut App) -> Report {
     let Some(selected) = app.comment_cursor() else {
-        return Effects::default().into();
+        return Report::status(Status::NoComments);
     };
 
     let picked = app.open_detail().and_then(|detail| {
@@ -84,7 +70,7 @@ pub(crate) fn open_edit_editor(app: &mut App) -> Report {
 
 pub(crate) fn open_delete_comment(app: &mut App) -> Report {
     let Some(selected) = app.comment_cursor() else {
-        return Effects::default().into();
+        return Report::status(Status::NoComments);
     };
 
     let picked = app.open_detail().and_then(|detail| {
@@ -117,7 +103,7 @@ pub(crate) fn open_delete_comment(app: &mut App) -> Report {
 }
 
 pub(crate) fn open_comment_input(app: &mut App) -> Report {
-    let target = match require(app.action_target(), Status::NeedOpenIssue) {
+    let target = match require(app.action_target(), Status::NeedHighlightedIssue) {
         Ok(target) => target,
         Err(status) => return Report::status(status),
     };
@@ -157,15 +143,6 @@ pub(crate) fn open_editor(
     place_editor(app, issue_id, compose, &team_id, seed);
 
     access_members(app, &team_id)
-}
-
-pub(crate) fn newest_comment_index(detail: &crate::api::IssueDetail) -> Option<usize> {
-    detail
-        .threaded_comments()
-        .iter()
-        .enumerate()
-        .max_by_key(|(_, threaded)| threaded.comment.created_at)
-        .map(|(index, _)| index)
 }
 
 pub(crate) fn apply_editor(editor: Editor, key: KeyEvent) -> Outcome {

@@ -1,0 +1,34 @@
+---
+source: tests/render.rs
+expression: "render_to_string(&mut app, 100, 30)"
+---
+╭1 [ Assigned │ My cycle ]───────────╮╭enter DAN2-7 │ m Conversation 4─────────────────────────────╮
+│In Progress 3                       ││ Wood-fired oven runs 40°C too hot on Friday nights         │
+│●‼ ◐ DAN2-7   Wood-fired oven runs …││ ◐ In Progress · ‼ Urgent · you · updated 2h ago   oven     │
+│●‼ ◐ DAN-10   Sprinkle dispenser ja…││                                                            │
+│ ▲ ◐ DAN2-2   Delivery driver GPS p…││ ┃ dan 2h ago  Still climbing. Confirmed the flue damp…  m  │
+│Todo 2                              ││                                                            │
+│ ‼ ○ DAN2-3   Add gluten-free base …││ Symptoms                                                   │
+│ ▲ ○ DAN-13   Introduce a╭Tab: Assigned─────────────────────────────────╮                         │
+│Backlog 2                │ a     add a tab here                         │ven creeps past 480°C    │
+│ ▲ ◌ DAN2-5   Settle the │ n     add a panel                            │ melts.                  │
+│   ◌ DAN-15   Coffee pair│ t     add this ticket's sub-issues as a tab  │                         │
+│                         │ r     rename tab                             │                         │
+│                         │ x     remove tab                             │                         │
+│                         │ <     move tab left                          │ing open                 │
+│                         │ >     move tab right                         │                         │
+│                         │ j     move tab to the panel below            │                         │
+│                         │ k     move tab to the panel above            │                         │
+│                         │ J     move panel down                        │                         │
+│                         │ K     move panel up                          │                         │
+│                         │ u     undo                                   │                         │
+╰─────────────────────────│ e     edit the file                          │                         │
+╭2 Queue──────────────────│ esc   close                                  │, should still be under  │
+│space on any ticket puts ╰──────────────────────────────────────────────╯                         │
+╰────────────────────────────────────╯│                                                            │
+╭3 Inbox +2──────────────────────────╮│ See the vendor runbook for the reset steps:                │
+│● DAN2-7    danniiee replied     10h││                                                            │
+│● DAN-10    danniiee assigned …   1d││ ▏ sudo oven-ctl --reset-pid                                │
+│  DAN2-5    danniiee status ch…   2d││ ▏ oven-ctl --set-target 430                                │
+╰──────────────────────────────1 of 3╯╰───────────────────────────────────────────────────3 more J↓╯
+ Your tabs and panels, saved as you change them   esc close

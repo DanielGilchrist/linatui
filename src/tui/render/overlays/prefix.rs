@@ -9,12 +9,12 @@ use super::super::theme::{self, Emphasis};
 use super::super::widgets::StyledList;
 use crate::tui::action::{Action, Keymap};
 use crate::tui::layout;
-use crate::tui::overlay::{ModalOverlay, Prefix, PrefixUnder};
+use crate::tui::overlay::{Prefix, PrefixUnder};
 use crate::tui::render::image::DrawnImage;
 use crate::tui::render::{clear, OverlayData, OverlayView};
 
 fn area(frame_area: Rect, keymap: &Keymap<Action>) -> Rect {
-    layout::centred_rect_fixed(frame_area, 30, describe_items(keymap).len() as u16 + 2)
+    layout::centred_box(frame_area, 34, describe_items(keymap).len() as u16 + 2)
 }
 
 fn render(keymap: &Keymap<Action>, title: &str, frame: &mut Frame, area: Rect) {
@@ -50,9 +50,7 @@ impl OverlayView for Prefix {
 
     fn draw(&mut self, data: &OverlayData, frame: &mut Frame) -> Option<DrawnImage> {
         match &mut self.under {
-            PrefixUnder::Modal(ModalOverlay::Picker(picker)) => picker.draw(data, frame),
-            PrefixUnder::Modal(ModalOverlay::Menu(menu)) => menu.draw(data, frame),
-            PrefixUnder::Modal(ModalOverlay::Search(search)) => search.draw(data, frame),
+            PrefixUnder::Picker(picker) => picker.draw(data, frame),
             PrefixUnder::Browse => {
                 let area = clear(frame, area(frame.area(), self.keymap));
                 render(self.keymap, self.title, frame, area);

@@ -149,7 +149,7 @@ fn name_column(workspaces: &Workspaces) -> usize {
 fn section(title: &'static str) -> Line<'static> {
     Line::from(vec![
         Span::raw(HEADER_INDENT),
-        Span::styled(title, theme::menu_header()),
+        Span::styled(title, theme::section()),
     ])
 }
 

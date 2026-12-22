@@ -2,8 +2,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use linear_tui::api::fixture::FixtureClient;
 use linear_tui::api::prelude::*;
 use linear_tui::api::{
-    CommentId, Cursor, IssueId, IssueRef, IssueSummary, Label, LabelId, Page, Reaction, ReactionId,
-    ReactionTarget, Rgb, StateId, Team, TeamId, Timestamp, UserId, ViewId,
+    CommentId, Cursor, GroupBy, IssueId, IssueRef, IssueSummary, Label, LabelId, Order,
+    OrderDirection, Page, Reaction, ReactionId, ReactionTarget, Rgb, SortBy, StateId, StateType,
+    TeamId, Timestamp, UserId, ViewId,
 };
 use linear_tui::api::{Credential, ImageFetchError, ImageUrl, IssueUpdate, OAuthToken, Priority};
 use linear_tui::store::Account;
@@ -15,18 +16,19 @@ use linear_tui::tui::cache::{CacheStatus, Remote};
 use linear_tui::tui::comments::Compose;
 use linear_tui::tui::event::Redraw;
 use linear_tui::tui::feed::{Feed, FeedKey, FeedRequest};
-use linear_tui::tui::focus::{DetailFocus, DetailView, Focus, LeftPanel, Origin, Reveal, Scroll};
+use linear_tui::tui::focus::{Direction, Face, Focus, Reveal};
 use linear_tui::tui::issue_edit::PickerKind;
 use linear_tui::tui::message::{
-    ApiCommand, Commands, Effect, Effects, FailureTarget, ImageCommand, ImageFailure, Message,
-    PlatformCommand, RequestError, RuntimeCommand, StoreCommand,
+    ApiCommand, Commands, Effect, Effects, FailureTarget, FeedPayload, ImageCommand, ImageFailure,
+    Message, PlatformCommand, RequestError, RuntimeCommand, StoreCommand,
 };
 use linear_tui::tui::overlay::{InputPurpose, Overlay};
+use linear_tui::tui::panels::{Query, Source};
 use linear_tui::tui::problems::Remedy;
+use linear_tui::tui::render::Pane;
 use linear_tui::tui::render_to_string;
 use linear_tui::tui::status::Status;
 use linear_tui::tui::update::{apply as apply_all, handle_key as handle_key_all, tick};
-use linear_tui::tui::view::ViewKind;
 
 fn upload(path: &str) -> TestResult<ImageUrl> {
     ImageUrl::parse(&format!("https://uploads.linear.app/{path}"))
@@ -97,9 +99,11 @@ fn signed_in() -> App {
 
 fn scroll_line(app: &App) -> TestResult<usize> {
     Ok(app
-        .reading_scroll()
-        .and_then(|scroll| scroll.line())
-        .ok_or("a resolved reading scroll line")?)
+        .ui
+        .reading
+        .ticket
+        .line()
+        .ok_or("a resolved ticket scroll line")?)
 }
 
 #[test]
@@ -699,13 +703,8 @@ fn tick_is_idle_when_nothing_loads_or_expires() {
 
 #[test]
 fn tick_advances_the_spinner_while_loading() {
-    let mut app = App::new();
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i1")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
+    let mut app = list_app_with_issue();
+    enter(&mut app);
     app.workspace.begin_detail();
 
     let before = app.ui.spinner.glyph();
@@ -719,7 +718,7 @@ fn tick_advances_the_spinner_while_loading() {
 fn tick_redraws_when_a_timestamp_comes_due() {
     let mut app = App::new();
     app.now = Timestamp::from_epoch(30);
-    seed_active(&mut app, vec![stamped_issue("i1", "DAN-1", 0)]);
+    app.workspace.inbox = Feed::ready(Page::single(vec![notification("n1", 0)]), app.now);
 
     assert_eq!(tick(&mut app, Timestamp::from_epoch(59)), Redraw::Skipped);
     assert_eq!(tick(&mut app, Timestamp::from_epoch(60)), Redraw::Needed);
@@ -729,7 +728,7 @@ fn tick_redraws_when_a_timestamp_comes_due() {
 async fn in_progress_filter_returns_only_started() -> TestResult {
     let client = FixtureClient::sample();
     let page = client
-        .issues(&linear_tui::api::IssueFilter::in_progress_mine(), None)
+        .issues(&filter("assignee:me type:started")?, None)
         .await?;
     assert_eq!(page.items.len(), 3);
     assert!(page
@@ -741,640 +740,8 @@ async fn in_progress_filter_returns_only_started() -> TestResult {
 }
 
 #[test]
-fn bracket_cycles_to_next_view_and_requests_load() -> TestResult {
-    let mut app = App::new();
-
-    let commands = handle_key(&mut app, press(KeyCode::Char(']')))?;
-
-    assert_eq!(app.active_view_index(), 1);
-    assert!(app.focus().is_panel(LeftPanel::MyWork));
-    match commands {
-        Some(Effect::Api(ApiCommand::LoadFeed {
-            request: FeedRequest::Refresh,
-            ..
-        })) => {}
-        other => return Err(format!("expected a feed refresh for view 1, got {other:?}").into()),
-    }
-
-    Ok(())
-}
-
-#[test]
-fn question_mark_toggles_the_menu_overlay() -> TestResult {
-    let mut app = App::new();
-
-    handle_key(&mut app, press(KeyCode::Char('?')))?;
-    assert!(app.menu().is_some());
-
-    handle_key(&mut app, press(KeyCode::Esc))?;
-    assert!(app.menu().is_none());
-
-    Ok(())
-}
-
-#[test]
-fn menu_enter_runs_the_selected_action() -> TestResult {
-    let mut app = detail_app();
-
-    handle_key(&mut app, press(KeyCode::Char('?')))?;
-    assert!(app.menu().is_some());
-
-    let commands = handle_key(&mut app, press(KeyCode::Enter))?;
-
-    assert!(app.menu().is_none());
-    assert!(app.prefix().is_some());
-    assert!(commands.is_none());
-
-    let command = handle_key(&mut app, press(KeyCode::Char('s')))?;
-    assert!(matches!(
-        command,
-        Some(Effect::Api(ApiCommand::LoadStates { .. }))
-    ));
-
-    Ok(())
-}
-
-#[test]
-fn tab_in_menu_jumps_between_sections() -> TestResult {
-    let mut app = detail_app();
-    handle_key(&mut app, press(KeyCode::Char('?')))?;
-
-    let first = app.menu().and_then(|m| m.selected_action());
-    handle_key(&mut app, press(KeyCode::Tab))?;
-    let after_tab = app.menu().and_then(|m| m.selected_action());
-
-    assert!(app.menu().is_some());
-    assert_ne!(first, after_tab);
-    assert_eq!(after_tab, Some(linear_tui::tui::action::Action::GoPrefix));
-
-    Ok(())
-}
-
-#[test]
-fn number_key_jumps_to_panel() -> TestResult {
-    let mut app = App::new();
-
-    let commands = handle_key(&mut app, press(KeyCode::Char('3')))?;
-    assert!(app.focus().is_panel(LeftPanel::SavedViews));
-    assert!(commands.is_none());
-
-    handle_key(&mut app, press(KeyCode::Char('4')))?;
-    assert!(app.focus().is_panel(LeftPanel::Teams));
-
-    Ok(())
-}
-
-#[test]
-fn focusing_teams_loads_them_once() -> TestResult {
-    let mut app = App::new();
-
-    match handle_key(&mut app, press(KeyCode::Char('4')))? {
-        Some(Effect::Api(ApiCommand::LoadTeams)) => {}
-        other => return Err(format!("expected the teams panel to load, got {other:?}").into()),
-    }
-
-    handle_key(&mut app, press(KeyCode::Char('1')))?;
-
-    assert!(
-        handle_key(&mut app, press(KeyCode::Char('4')))?.is_none(),
-        "a cell already in flight is not requested twice"
-    );
-
-    Ok(())
-}
-
-#[test]
-fn a_loaded_teams_panel_has_a_selection() -> TestResult {
-    let mut app = App::new();
-    handle_key(&mut app, press(KeyCode::Char('4')))?;
-
-    render_to_string(&mut app, 80, 24);
-    app.workspace.teams.state.select(None);
-
-    apply(
-        &mut app,
-        Message::TeamsLoaded {
-            teams: vec![
-                Team {
-                    id: TeamId::from_raw("t_donut"),
-                    name: "Donuts".into(),
-                    key: "DAN".into(),
-                    triage_enabled: false,
-                },
-                Team {
-                    id: TeamId::from_raw("t_pizza"),
-                    name: "Pizza".into(),
-                    key: "DAN2".into(),
-                    triage_enabled: true,
-                },
-            ],
-        },
-    )?;
-
-    assert_eq!(app.teams().state.selected(), Some(0));
-
-    Ok(())
-}
-
-#[test]
-fn recent_history_restores_a_selection_after_an_empty_render() -> TestResult {
-    let mut app = App::new();
-    handle_key(&mut app, press(KeyCode::Char('2')))?;
-
-    render_to_string(&mut app, 80, 24);
-    app.workspace.recent_state.select(None);
-
-    apply(
-        &mut app,
-        Message::RecentLoaded(vec![sample_issue("i1", "DAN-1")]),
-    )?;
-
-    assert_eq!(app.workspace.recent_state.selected(), Some(0));
-
-    Ok(())
-}
-
-#[test]
-fn navigating_the_teams_panel_moves_the_selection() -> TestResult {
-    let mut app = App::new();
-    handle_key(&mut app, press(KeyCode::Char('4')))?;
-
-    apply(
-        &mut app,
-        Message::TeamsLoaded {
-            teams: vec![
-                Team {
-                    id: TeamId::from_raw("t_donut"),
-                    name: "Donuts".into(),
-                    key: "DAN".into(),
-                    triage_enabled: false,
-                },
-                Team {
-                    id: TeamId::from_raw("t_pizza"),
-                    name: "Pizza".into(),
-                    key: "DAN2".into(),
-                    triage_enabled: true,
-                },
-            ],
-        },
-    )?;
-    assert_eq!(app.teams().state.selected(), Some(0));
-
-    handle_key(&mut app, press(KeyCode::Char('j')))?;
-
-    assert_eq!(app.teams().state.selected(), Some(1));
-    assert_eq!(
-        app.teams().selected().map(|team| team.name.as_str()),
-        Some("Pizza")
-    );
-
-    Ok(())
-}
-
-fn teams_app() -> TestResult<App> {
-    let mut app = App::new();
-    handle_key(&mut app, press(KeyCode::Char('4')))?;
-    apply(
-        &mut app,
-        Message::TeamsLoaded {
-            teams: vec![
-                Team {
-                    id: TeamId::from_raw("t_pizza"),
-                    name: "Pizza".into(),
-                    key: "DAN2".into(),
-                    triage_enabled: true,
-                },
-                Team {
-                    id: TeamId::from_raw("t_donut"),
-                    name: "Donuts".into(),
-                    key: "DAN".into(),
-                    triage_enabled: false,
-                },
-            ],
-        },
-    )?;
-
-    Ok(app)
-}
-
-fn feed_filter(command: Option<Effect>) -> TestResult<linear_tui::api::IssueFilter> {
-    match command {
-        Some(Effect::Api(ApiCommand::LoadFeed {
-            key: FeedKey::Issues(filter),
-            ..
-        })) => Ok(filter),
-        other => Err(format!("expected a team-scoped feed load, got {other:?}").into()),
-    }
-}
-
-#[test]
-fn teams_are_ordered_by_key_so_a_long_list_is_stable() -> TestResult {
-    let app = teams_app()?;
-
-    assert_eq!(
-        app.teams()
-            .list()
-            .iter()
-            .map(|team| team.key.as_str())
-            .collect::<Vec<_>>(),
-        vec!["DAN", "DAN2"]
-    );
-
-    Ok(())
-}
-
-#[test]
-fn entering_a_team_opens_its_active_issues() -> TestResult {
-    let mut app = teams_app()?;
-
-    let filter = feed_filter(handle_key(&mut app, press(KeyCode::Enter))?)?;
-
-    assert!(app.focus().is_view());
-    assert_eq!(app.view().map(|view| view.name()), Some("Donuts"));
-    assert_eq!(filter.team, Some(TeamId::from_raw("t_donut")));
-    assert_eq!(
-        filter.state_types_in,
-        vec![
-            linear_tui::api::StateType::Unstarted,
-            linear_tui::api::StateType::Started
-        ],
-        "a team opens on the browser, not a narrow mode"
-    );
-
-    Ok(())
-}
-
-#[test]
-fn cycling_a_team_surface_switches_mode_and_loads_that_feed() -> TestResult {
-    let mut app = teams_app()?;
-    let opened = feed_filter(handle_key(&mut app, press(KeyCode::Enter))?)?;
-
-    let backlog = feed_filter(handle_key(&mut app, press(KeyCode::Char(']')))?)?;
-
-    assert_ne!(backlog, opened, "each mode is its own feed key");
-    assert_eq!(backlog.team, Some(TeamId::from_raw("t_donut")));
-    assert_eq!(
-        backlog.state_types_in,
-        vec![linear_tui::api::StateType::Backlog]
-    );
-
-    Ok(())
-}
-
-#[test]
-fn a_cached_team_mode_is_not_refetched_when_you_cycle_back() -> TestResult {
-    let mut app = teams_app()?;
-    let active = feed_filter(handle_key(&mut app, press(KeyCode::Enter))?)?;
-
-    apply(
-        &mut app,
-        Message::FeedLoaded {
-            key: FeedKey::Issues(active.clone()),
-            request: FeedRequest::Refresh,
-            page: Page::single(vec![sample_issue("i1", "DAN-1")]),
-        },
-    )?;
-
-    handle_key(&mut app, press(KeyCode::Char(']')))?;
-    let back = handle_key(&mut app, press(KeyCode::Char('[')))?;
-
-    assert!(
-        back.is_none(),
-        "the mode's feed is already cached, so cycling back is free"
-    );
-    assert_eq!(app.view_len(), 1);
-
-    Ok(())
-}
-
-#[test]
-fn escaping_a_team_surface_returns_to_the_teams_panel() -> TestResult {
-    let mut app = teams_app()?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
-
-    handle_key(&mut app, press(KeyCode::Esc))?;
-
-    assert!(
-        app.focus().is_panel(LeftPanel::Teams),
-        "a team surface belongs to the teams panel, not saved views"
-    );
-
-    Ok(())
-}
-
-#[test]
-fn a_detail_opened_from_a_team_returns_to_that_team() -> TestResult {
-    let mut app = teams_app()?;
-    let filter = feed_filter(handle_key(&mut app, press(KeyCode::Enter))?)?;
-
-    apply(
-        &mut app,
-        Message::FeedLoaded {
-            key: FeedKey::Issues(filter),
-            request: FeedRequest::Refresh,
-            page: Page::single(vec![sample_issue("i1", "DAN-1")]),
-        },
-    )?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    assert!(matches!(app.focus(), Focus::Detail(..)));
-
-    handle_key(&mut app, press(KeyCode::Esc))?;
-
-    assert!(app.focus().is_view());
-    assert_eq!(app.view().map(|view| view.name()), Some("Donuts"));
-
-    Ok(())
-}
-
-#[test]
-fn reload_on_teams_reloads_teams_not_the_active_feed() -> TestResult {
-    let mut app = App::new();
-
-    handle_key(&mut app, press(KeyCode::Char('4')))?;
-    apply(
-        &mut app,
-        Message::TeamsLoaded {
-            teams: vec![Team {
-                id: TeamId::from_raw("t_donut"),
-                name: "Donuts".into(),
-                key: "DAN".into(),
-                triage_enabled: false,
-            }],
-        },
-    )?;
-
-    match handle_key(&mut app, press(KeyCode::Char('r')))? {
-        Some(Effect::Api(ApiCommand::LoadTeams)) => {}
-        other => return Err(format!("expected a teams reload, got {other:?}").into()),
-    }
-
-    Ok(())
-}
-
-#[test]
-fn tab_cycles_from_my_work_into_the_stack() -> TestResult {
-    let mut app = App::new();
-
-    handle_key(&mut app, press(KeyCode::Tab))?;
-
-    assert!(app.focus().is_panel(LeftPanel::Recent));
-
-    Ok(())
-}
-
-#[test]
-fn views_loaded_prefetches_the_selected_view() -> TestResult {
-    let mut app = App::new();
-    app.focus_panel(LeftPanel::SavedViews);
-
-    let command = apply(
-        &mut app,
-        Message::CustomViewsLoaded(vec![
-            saved_view("v1", "Urgent"),
-            saved_view("v2", "Menu ideas"),
-        ]),
-    )?;
-
-    match command {
-        Some(Effect::Api(ApiCommand::LoadFeed {
-            key: FeedKey::View(id),
-            ..
-        })) if id.as_str() == "v1" => {}
-        other => return Err(format!("expected a prefetch for v1, got {other:?}").into()),
-    }
-
-    Ok(())
-}
-
-#[test]
-fn moving_the_selection_prefetches_the_next_view() -> TestResult {
-    let mut app = saved_views_app()?;
-
-    let command = handle_key(&mut app, press(KeyCode::Char('j')))?;
-
-    match command {
-        Some(Effect::Api(ApiCommand::LoadFeed {
-            key: FeedKey::View(id),
-            ..
-        })) if id.as_str() == "v2" => {}
-        other => return Err(format!("expected a prefetch for v2, got {other:?}").into()),
-    }
-
-    Ok(())
-}
-
-#[test]
-fn entering_a_view_focuses_the_view_surface() -> TestResult {
-    let mut app = saved_views_app()?;
-
-    handle_key(&mut app, press(KeyCode::Enter))?;
-
-    assert!(app.focus().is_view());
-    assert_eq!(
-        app.view().map(|view| view.key()),
-        Some(FeedKey::View(ViewId::from_raw("v1")))
-    );
-
-    Ok(())
-}
-
-#[test]
-fn entering_an_issue_from_the_view_opens_the_detail() -> TestResult {
-    let mut app = saved_views_app()?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    load_view_feed(&mut app, "v1", vec![sample_issue("i1", "DAN2-7")])?;
-
-    let command = handle_key(&mut app, press(KeyCode::Enter))?;
-
-    // the view stays open underneath so esc can return to it
-    assert!(app.view().is_some());
-    assert!(matches!(
-        app.focus(),
-        Focus::Detail(DetailFocus {
-            origin: Origin::View(_),
-            view: DetailView::Reading { .. },
-            ..
-        })
-    ));
-    match command {
-        Some(Effect::Api(ApiCommand::LoadDetail {
-            target,
-            reveal: Reveal::Top,
-        })) if target.as_str() == "i1" => {}
-        other => return Err(format!("expected LoadDetail for i1, got {other:?}").into()),
-    }
-
-    Ok(())
-}
-
-#[test]
-fn esc_closes_the_view_back_to_the_panel() -> TestResult {
-    let mut app = saved_views_app()?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    assert!(app.focus().is_view());
-
-    handle_key(&mut app, press(KeyCode::Esc))?;
-
-    assert!(app.view().is_none());
-    assert!(app.focus().is_panel(LeftPanel::SavedViews));
-
-    Ok(())
-}
-
-#[test]
-fn esc_from_a_view_opened_detail_returns_to_the_view() -> TestResult {
-    let mut app = saved_views_app()?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    load_view_feed(&mut app, "v1", vec![sample_issue("i1", "DAN2-7")])?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    assert!(matches!(app.focus(), Focus::Detail(..)));
-
-    handle_key(&mut app, press(KeyCode::Esc))?;
-
-    assert!(app.focus().is_view());
-    assert_eq!(
-        app.view().map(|view| view.key()),
-        Some(FeedKey::View(ViewId::from_raw("v1")))
-    );
-
-    Ok(())
-}
-
-#[test]
-fn z_toggles_zoom_and_esc_unzooms_before_closing() -> TestResult {
-    let mut app = saved_views_app()?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
-
-    handle_key(&mut app, press(KeyCode::Char('z')))?;
-    assert_eq!(app.ui.zoom, linear_tui::tui::app::Zoom::Full);
-
-    // esc unzooms first, keeping the view open
-    handle_key(&mut app, press(KeyCode::Esc))?;
-    assert_eq!(app.ui.zoom, linear_tui::tui::app::Zoom::Normal);
-    assert!(app.view().is_some());
-
-    // a second esc closes it
-    handle_key(&mut app, press(KeyCode::Esc))?;
-    assert!(app.view().is_none());
-    assert!(app.focus().is_panel(LeftPanel::SavedViews));
-
-    Ok(())
-}
-
-#[test]
-fn zoom_works_on_the_my_work_list() -> TestResult {
-    let mut app = list_app_with_issue();
-
-    handle_key(&mut app, press(KeyCode::Char('z')))?;
-    assert_eq!(app.ui.zoom, linear_tui::tui::app::Zoom::Full);
-    assert!(app.focus().is_panel(LeftPanel::MyWork));
-
-    handle_key(&mut app, press(KeyCode::Esc))?;
-    assert_eq!(app.ui.zoom, linear_tui::tui::app::Zoom::Normal);
-    assert!(app.focus().is_panel(LeftPanel::MyWork));
-
-    Ok(())
-}
-
-#[test]
-fn the_display_prefix_cycles_group_and_sort() -> TestResult {
-    let mut app = saved_views_app()?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
-
-    // v then g cycles group status -> priority
-    handle_key(&mut app, press(KeyCode::Char('v')))?;
-    handle_key(&mut app, press(KeyCode::Char('g')))?;
-    assert_eq!(
-        app.view().ok_or("a view is open")?.display.group,
-        linear_tui::tui::display::GroupBy::Priority
-    );
-
-    // v then s cycles sort manual -> priority
-    handle_key(&mut app, press(KeyCode::Char('v')))?;
-    handle_key(&mut app, press(KeyCode::Char('s')))?;
-    assert_eq!(
-        app.view().ok_or("a view is open")?.display.sort,
-        linear_tui::tui::display::SortBy::Priority
-    );
-
-    Ok(())
-}
-
-#[test]
-fn status_acts_on_the_highlighted_view_issue() -> TestResult {
-    let mut app = saved_views_app()?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    load_view_feed(&mut app, "v1", vec![sample_issue("i1", "DAN2-7")])?;
-
-    let command = edit(&mut app, 's')?;
-
-    assert_eq!(app.picker().map(|p| &p.kind), Some(&PickerKind::Status));
-    match command {
-        Some(Effect::Api(ApiCommand::LoadStates { team_id })) if team_id.as_str() == "t_pizza" => {}
-        other => {
-            return Err(
-                format!("expected LoadStates for the highlighted issue, got {other:?}").into(),
-            )
-        }
-    }
-
-    Ok(())
-}
-
-#[test]
-fn the_panel_starts_in_a_loading_state() {
-    let mut app = App::new();
-    linear_tui::tui::update::initial_commands(&mut app);
-    assert!(app.workspace.saved_views.views.in_flight());
-}
-
-#[test]
-fn views_load_prefetches_even_when_focus_is_elsewhere() -> TestResult {
-    let mut app = App::new();
-    assert!(app.focus().is_panel(LeftPanel::MyWork));
-
-    let command = apply(
-        &mut app,
-        Message::CustomViewsLoaded(vec![saved_view("v1", "Urgent")]),
-    )?;
-
-    match command {
-        Some(Effect::Api(ApiCommand::LoadFeed {
-            key: FeedKey::View(id),
-            ..
-        })) if id.as_str() == "v1" => {}
-        other => {
-            return Err(format!("expected a prefetch for v1 from MyWork, got {other:?}").into())
-        }
-    }
-
-    Ok(())
-}
-
-#[test]
-fn a_failed_views_fetch_clears_the_panel_loading_flag() -> TestResult {
-    let mut app = App::new();
-    app.workspace.saved_views.views.begin();
-    assert!(app.workspace.saved_views.views.in_flight());
-
-    apply(
-        &mut app,
-        Message::Failed {
-            target: FailureTarget::CustomViews,
-            error: RequestError::Other("boom".into()),
-        },
-    )?;
-
-    assert!(!app.workspace.saved_views.views.in_flight());
-    assert!(matches!(app.ui.status, Some(Status::Error(_))));
-
-    Ok(())
-}
-
-#[test]
 fn a_failed_view_issues_fetch_is_recorded_and_can_be_retried() -> TestResult {
-    let mut app = saved_views_app()?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
+    let mut app = saved_view_app()?;
 
     apply(
         &mut app,
@@ -1406,62 +773,6 @@ fn a_failed_view_issues_fetch_is_recorded_and_can_be_retried() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn a_failed_view_is_refetched_on_revisit_from_the_panel() -> TestResult {
-    let mut app = saved_views_app()?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    apply(
-        &mut app,
-        Message::Failed {
-            target: FailureTarget::Feed(FeedKey::View(ViewId::from_raw("v1"))),
-            error: RequestError::Other("boom".into()),
-        },
-    )?;
-    handle_key(&mut app, press(KeyCode::Esc))?;
-
-    // move off v1 and back: prefetch must refetch the Failed entry
-    handle_key(&mut app, press(KeyCode::Char('j')))?;
-    let command = handle_key(&mut app, press(KeyCode::Char('k')))?;
-
-    match command {
-        Some(Effect::Api(ApiCommand::LoadFeed {
-            key: FeedKey::View(id),
-            ..
-        })) if id.as_str() == "v1" => {}
-        other => return Err(format!("expected a refetch for the failed v1, got {other:?}").into()),
-    }
-
-    Ok(())
-}
-
-#[test]
-fn reloading_a_shrunk_view_keeps_the_selection_in_range() -> TestResult {
-    let mut app = saved_views_app()?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    load_view_feed(
-        &mut app,
-        "v1",
-        vec![
-            sample_issue("i1", "DAN-1"),
-            sample_issue("i2", "DAN-2"),
-            sample_issue("i3", "DAN-3"),
-        ],
-    )?;
-    // select the last issue
-    handle_key(&mut app, press(KeyCode::Char('j')))?;
-    handle_key(&mut app, press(KeyCode::Char('j')))?;
-
-    // the view now returns a single issue
-    load_view_feed(&mut app, "v1", vec![sample_issue("i1", "DAN-1")])?;
-
-    assert!(
-        app.view_selected_issue().is_some(),
-        "selection stranded out of range after the view shrank"
-    );
-
-    Ok(())
-}
-
 #[tokio::test]
 async fn the_fixture_serves_distinct_issues_per_view() -> TestResult {
     let client = FixtureClient::sample();
@@ -1469,93 +780,18 @@ async fn the_fixture_serves_distinct_issues_per_view() -> TestResult {
     let urgent = client
         .custom_view_issues(&ViewId::from_raw("v_urgent"), None)
         .await?
+        .page
         .items;
     let oven = client
         .custom_view_issues(&ViewId::from_raw("v_oven"), None)
         .await?
+        .page
         .items;
 
     assert_ne!(urgent.len(), oven.len());
     assert!(oven
         .iter()
         .all(|issue| issue.id.as_str() == "i1" || issue.id.as_str() == "i3"));
-
-    Ok(())
-}
-
-#[test]
-fn tabbing_away_from_a_view_closes_the_surface() -> TestResult {
-    let mut app = saved_views_app()?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    assert!(app.focus().is_view());
-
-    handle_key(&mut app, press(KeyCode::Tab))?;
-
-    assert!(
-        app.view().is_none(),
-        "zombie view surface survived tab-away"
-    );
-    assert!(!app.focus().is_view());
-
-    Ok(())
-}
-
-#[test]
-fn recent_loaded_populates_the_panel() -> TestResult {
-    let mut app = App::new();
-
-    apply(
-        &mut app,
-        Message::RecentLoaded(vec![
-            sample_issue("i1", "DAN-1"),
-            sample_issue("i2", "DAN-2"),
-        ]),
-    )?;
-
-    assert_eq!(app.workspace.recently_viewed.len(), 2);
-
-    Ok(())
-}
-
-#[test]
-fn revealing_an_index_past_the_list_end_clamps_to_the_last_row() {
-    let mut app = list_app_with_issues();
-    let len = app.active_issues().len();
-    assert_eq!(len, 3);
-
-    app.reveal_focused(Some(len));
-
-    assert_eq!(app.ui.list_state.selected(), Some(len - 1));
-
-    app.reveal_focused(Some(99));
-
-    assert_eq!(app.ui.list_state.selected(), Some(len - 1));
-}
-
-#[test]
-fn recent_history_loaded_after_a_descend_merges_instead_of_vanishing() -> TestResult {
-    let mut app = App::new();
-
-    app.record_recent(sample_issue("i9", "DAN-9"));
-
-    apply(
-        &mut app,
-        Message::RecentLoaded(vec![
-            sample_issue("i1", "DAN-1"),
-            sample_issue("i9", "DAN-9"),
-            sample_issue("i2", "DAN-2"),
-        ]),
-    )?;
-
-    let identifiers: Vec<&str> = app
-        .workspace
-        .recently_viewed
-        .iter()
-        .map(|issue| issue.identifier.as_str())
-        .collect();
-
-    assert_eq!(identifiers, vec!["DAN-9", "DAN-1", "DAN-2"]);
-    assert_eq!(app.workspace.recent_state.selected(), Some(0));
 
     Ok(())
 }
@@ -1588,19 +824,9 @@ fn merging_recent_history_stays_within_the_cap() -> TestResult {
 #[test]
 fn clearing_recently_viewed_confirms_first() -> TestResult {
     let mut app = App::new();
-    app.open_detail_focus(DetailFocus::reading(
-        IssueId::from_raw("i1"),
-        Origin::Panel(LeftPanel::MyWork),
-    ));
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i1", "DAN-1")),
-            reveal: Reveal::Top,
-        },
-    )?;
-    handle_key(&mut app, press(KeyCode::Char('2')))?;
-    assert!(app.focus().is_panel(LeftPanel::Recent));
+    app.record_recent(sample_issue("i1", "DAN-1"));
+    handle_key(&mut app, ctrl('o'))?;
+    assert_eq!(app.here().show, Source::Recent);
 
     handle_key(&mut app, press(KeyCode::Char('x')))?;
     assert!(app.confirm().is_some());
@@ -1614,170 +840,9 @@ fn clearing_recently_viewed_confirms_first() -> TestResult {
     apply(&mut app, Message::RecentCleared)?;
     assert!(app.workspace.recently_viewed.is_empty());
     assert!(
-        !app.active_feed_status().in_flight(),
+        app.activity().is_none(),
         "confirming a non-fetch command must not leave the view spinner stuck"
     );
-
-    Ok(())
-}
-
-#[test]
-fn clearing_does_nothing_off_the_recent_panel() -> TestResult {
-    let mut app = list_app_with_issue();
-    app.workspace.recently_viewed = vec![sample_issue("i1", "DAN-1")];
-
-    handle_key(&mut app, press(KeyCode::Char('x')))?;
-
-    assert!(app.confirm().is_none());
-
-    Ok(())
-}
-
-#[test]
-fn brackets_do_nothing_off_my_work() -> TestResult {
-    let mut app = App::new();
-    app.focus_panel(LeftPanel::Teams);
-
-    let commands = handle_key(&mut app, press(KeyCode::Char(']')))?;
-
-    assert_eq!(app.active_view_index(), 0);
-    assert!(commands.is_none());
-
-    Ok(())
-}
-
-#[test]
-fn enter_on_issue_opens_detail() -> TestResult {
-    let mut app = list_app_with_issue();
-
-    let commands = handle_key(&mut app, press(KeyCode::Enter))?;
-
-    assert!(matches!(app.focus(), Focus::Detail(..)));
-    assert!(app.workspace.detail().in_flight());
-    match commands {
-        Some(Effect::Api(ApiCommand::LoadDetail { target, .. })) if target.as_str() == "i1" => {}
-        other => return Err(format!("expected LoadDetail(i1), got {other:?}").into()),
-    }
-
-    Ok(())
-}
-
-#[test]
-fn esc_from_a_detail_returns_to_the_panel_it_was_opened_from() -> TestResult {
-    let mut app = list_app_with_issue();
-
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    assert!(matches!(
-        app.focus(),
-        Focus::Detail(DetailFocus {
-            origin: Origin::Panel(LeftPanel::MyWork),
-            ..
-        })
-    ));
-
-    handle_key(&mut app, press(KeyCode::Esc))?;
-    assert!(app.focus().is_panel(LeftPanel::MyWork));
-
-    Ok(())
-}
-
-#[test]
-fn detail_actions_do_nothing_in_the_detail_pane_when_no_issue_is_open() -> TestResult {
-    let mut app = list_app_with_issue();
-
-    handle_key(&mut app, press(KeyCode::BackTab))?;
-    assert!(matches!(app.focus(), Focus::Detail(..)));
-
-    handle_key(&mut app, press(KeyCode::Char('+')))?;
-    assert!(matches!(app.overlay(), Overlay::None));
-
-    Ok(())
-}
-
-#[test]
-fn cycling_into_the_detail_pane_opens_the_selected_issue() -> TestResult {
-    let mut app = detail_app();
-
-    handle_key(&mut app, press(KeyCode::Esc))?;
-    assert!(app.focus().is_panel(LeftPanel::MyWork));
-    assert!(
-        app.workspace.detail().value().is_some(),
-        "leaving must not touch the cached detail"
-    );
-
-    handle_key(&mut app, press(KeyCode::BackTab))?;
-    match app.focus() {
-        Focus::Detail(detail) => assert_eq!(detail.issue.as_str(), "i1"),
-        _ => return Err("expected cycling into the pane to open the selection".into()),
-    }
-
-    handle_key(&mut app, press(KeyCode::Char('+')))?;
-    match app.overlay() {
-        Overlay::Reactions(reactions) => {
-            assert_eq!(
-                reactions.target,
-                ReactionTarget::Issue(IssueId::from_raw("i1"))
-            );
-        }
-        _ => return Err("expected reactions to target the reopened issue".into()),
-    }
-
-    Ok(())
-}
-
-#[test]
-fn detail_actions_target_the_open_issue_after_tabbing_away_and_back() -> TestResult {
-    let mut app = detail_app();
-
-    handle_key(&mut app, press(KeyCode::Char('1')))?;
-    assert!(app.focus().is_panel(LeftPanel::MyWork));
-
-    handle_key(&mut app, press(KeyCode::BackTab))?;
-    assert!(matches!(app.focus(), Focus::Detail(..)));
-
-    handle_key(&mut app, press(KeyCode::Char('+')))?;
-    match app.overlay() {
-        Overlay::Reactions(reactions) => {
-            assert_eq!(
-                reactions.target,
-                ReactionTarget::Issue(IssueId::from_raw("i1"))
-            );
-        }
-        _ => return Err("expected the reactions overlay".into()),
-    }
-
-    Ok(())
-}
-
-#[test]
-fn esc_from_a_detail_opened_from_recent_returns_to_recent() -> TestResult {
-    let mut app = App::new();
-    app.open_detail_focus(DetailFocus::reading(
-        IssueId::from_raw("i1"),
-        Origin::Panel(LeftPanel::MyWork),
-    ));
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i1", "DAN-1")),
-            reveal: Reveal::Top,
-        },
-    )?;
-
-    handle_key(&mut app, press(KeyCode::Char('2')))?;
-    assert!(app.focus().is_panel(LeftPanel::Recent));
-
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    assert!(matches!(
-        app.focus(),
-        Focus::Detail(DetailFocus {
-            origin: Origin::Panel(LeftPanel::Recent),
-            ..
-        })
-    ));
-
-    handle_key(&mut app, press(KeyCode::Esc))?;
-    assert!(app.focus().is_panel(LeftPanel::Recent));
 
     Ok(())
 }
@@ -1824,12 +889,7 @@ fn react_in_comments_targets_the_selected_comment() -> TestResult {
 #[test]
 fn toggling_reactions_deletes_your_own_and_creates_a_new_one() -> TestResult {
     let mut app = list_app_with_issue();
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i1")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
+    enter(&mut app);
     let mut detail = sample_detail("i1", "DAN2-7");
     detail.reactions = vec![Reaction {
         id: ReactionId::from_raw("rx"),
@@ -1875,12 +935,7 @@ fn toggling_reactions_deletes_your_own_and_creates_a_new_one() -> TestResult {
 #[test]
 fn a_custom_reaction_you_made_is_removable_from_the_current_section() -> TestResult {
     let mut app = list_app_with_issue();
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i1")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
+    enter(&mut app);
     let mut detail = sample_detail("i1", "DAN2-7");
     detail.reactions = vec![Reaction {
         id: ReactionId::from_raw("re"),
@@ -1943,7 +998,7 @@ fn a_reaction_for_a_stale_issue_reports_rather_than_swallowing() -> TestResult {
     // The detail pane moves on to another issue while the overlay is open.
     app.workspace
         .set_detail(sample_detail("i2", "DAN-2"), app.now);
-    app.refocus_detail_issue(IssueRef::Id(IssueId::from_raw("i2")));
+    app.workspace.show(Some(IssueId::from_raw("i2")));
 
     let command = handle_key(&mut app, press(KeyCode::Enter))?;
 
@@ -1998,16 +1053,16 @@ fn reveal_keep_preserves_the_comment_selection() -> TestResult {
 #[test]
 fn a_fresh_cached_view_is_not_refetched() -> TestResult {
     let mut app = App::new();
-    let filter = linear_tui::api::IssueFilter::in_progress_mine();
+    let cycle = filter("assignee:me cycle:current")?;
     app.workspace.feeds.insert(
-        FeedKey::Issues(filter),
+        FeedKey::Issues(cycle),
         Feed::ready(Page::single(vec![sample_issue("i1", "DAN-1")]), app.now),
     );
 
     let command = handle_key(&mut app, press(KeyCode::Char(']')))?;
 
     assert!(command.is_none(), "a fresh cached feed must not refetch");
-    assert_eq!(app.active_issues().len(), 1);
+    assert_eq!(app.workspace.issues_in(&app.here().show).len(), 1);
 
     Ok(())
 }
@@ -2015,9 +1070,9 @@ fn a_fresh_cached_view_is_not_refetched() -> TestResult {
 #[test]
 fn a_stale_cached_view_revalidates_but_keeps_its_rows() -> TestResult {
     let mut app = App::new();
-    let filter = linear_tui::api::IssueFilter::in_progress_mine();
+    let cycle = filter("assignee:me cycle:current")?;
     app.workspace.feeds.insert(
-        FeedKey::Issues(filter),
+        FeedKey::Issues(cycle),
         Feed::ready(
             Page::single(vec![sample_issue("i1", "DAN-1")]),
             Timestamp::from_epoch(0),
@@ -2034,7 +1089,7 @@ fn a_stale_cached_view_revalidates_but_keeps_its_rows() -> TestResult {
             ..
         }))
     ));
-    assert_eq!(app.active_issues().len(), 1);
+    assert_eq!(app.workspace.issues_in(&app.here().show).len(), 1);
 
     Ok(())
 }
@@ -2042,15 +1097,15 @@ fn a_stale_cached_view_revalidates_but_keeps_its_rows() -> TestResult {
 #[test]
 fn a_cold_cached_view_busts_and_full_loads() -> TestResult {
     let mut app = App::new();
-    let filter = linear_tui::api::IssueFilter::in_progress_mine();
+    let cycle = filter("assignee:me cycle:current")?;
     app.workspace.feeds.insert(
-        FeedKey::Issues(filter),
+        FeedKey::Issues(cycle),
         Feed::ready(
             Page::single(vec![sample_issue("i1", "DAN-1")]),
             Timestamp::from_epoch(0),
         ),
     );
-    app.now = Timestamp::from_epoch(24 * 60 * 60);
+    app.now = Timestamp::from_epoch(8 * 24 * 60 * 60);
 
     let command = handle_key(&mut app, press(KeyCode::Char(']')))?;
 
@@ -2062,7 +1117,7 @@ fn a_cold_cached_view_busts_and_full_loads() -> TestResult {
         }))
     ));
     assert!(
-        app.active_issues().is_empty(),
+        app.workspace.issues_in(&app.here().show).is_empty(),
         "a cold feed must clear its stale rows rather than flash them"
     );
 
@@ -2072,8 +1127,7 @@ fn a_cold_cached_view_busts_and_full_loads() -> TestResult {
 #[test]
 fn scrolling_near_the_end_loads_the_next_page() -> TestResult {
     let mut app = App::new();
-    app.focus_my_work();
-    let key = app.active_feed_key().ok_or("no active feed")?;
+    let key = active_key(&app).ok_or("no active feed")?;
     let items: Vec<_> = (0..12)
         .map(|n| sample_issue(&format!("i{n}"), &format!("DAN-{n}")))
         .collect();
@@ -2087,7 +1141,7 @@ fn scrolling_near_the_end_loads_the_next_page() -> TestResult {
             app.now,
         ),
     );
-    app.ui.list_state.select(Some(5));
+    app.reveal_focused(Some(5));
 
     let command = handle_key(&mut app, press(KeyCode::Char('j')))?;
 
@@ -2107,8 +1161,7 @@ fn scrolling_near_the_end_loads_the_next_page() -> TestResult {
 #[test]
 fn jumping_to_the_bottom_of_a_truncated_feed_loads_the_next_page() -> TestResult {
     let mut app = App::new();
-    app.focus_my_work();
-    let key = app.active_feed_key().ok_or("no active feed")?;
+    let key = active_key(&app).ok_or("no active feed")?;
     let items: Vec<_> = (0..12)
         .map(|n| sample_issue(&format!("i{n}"), &format!("DAN-{n}")))
         .collect();
@@ -2122,11 +1175,10 @@ fn jumping_to_the_bottom_of_a_truncated_feed_loads_the_next_page() -> TestResult
             app.now,
         ),
     );
-    app.ui.list_state.select(Some(0));
 
     let command = handle_key(&mut app, press(KeyCode::Char('G')))?;
 
-    assert_eq!(app.ui.list_state.selected(), Some(11));
+    assert_eq!(selected(&app), Some("DAN-11"));
     match command {
         Some(Effect::Api(ApiCommand::LoadFeed {
             key: FeedKey::Issues(_),
@@ -2144,13 +1196,15 @@ fn feed_results_land_only_in_their_own_key() -> TestResult {
     apply(
         &mut app,
         Message::FeedLoaded {
-            key: FeedKey::Issues(linear_tui::api::IssueFilter::in_progress_mine()),
             request: FeedRequest::Refresh,
-            page: Page::single(vec![sample_issue("i1", "ENG-1")]),
+            feed: FeedPayload::Issues {
+                filter: filter("assignee:me type:started")?,
+                page: Page::single(vec![sample_issue("i1", "ENG-1")]),
+            },
         },
     )?;
 
-    assert!(app.active_issues().is_empty());
+    assert!(app.workspace.issues_in(&app.here().show).is_empty());
 
     Ok(())
 }
@@ -2158,8 +1212,7 @@ fn feed_results_land_only_in_their_own_key() -> TestResult {
 #[test]
 fn reconnect_reissues_an_in_flight_feed_rather_than_orphaning_it() -> TestResult {
     let mut app = App::new();
-    app.focus_my_work();
-    let key = app.active_feed_key().ok_or("no active feed")?;
+    let key = active_key(&app).ok_or("no active feed")?;
     app.workspace
         .feeds
         .get_or_default(&key)
@@ -2210,8 +1263,9 @@ fn two_reloads_while_the_session_is_failed_issue_one_request() -> TestResult {
 #[test]
 fn a_reconnect_leaves_no_cell_in_flight_without_a_pending_reply() {
     let mut app = App::new();
+    app.workspace.show(Some(IssueId::from_raw("i1")));
     app.workspace.begin_detail();
-    assert!(app.workspace.detail().in_flight());
+    app.workspace.show(None);
 
     linear_tui::tui::update::reconnect(&mut app);
 
@@ -2248,17 +1302,12 @@ fn reconnect_reissues_a_loading_image() -> TestResult {
     let mut detail = sample_detail("i1", "DAN2-7");
     detail.description = Some(format!("look\n\n![trace]({url})"));
 
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i1")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
+    enter(&mut app);
     apply_all(
         &mut app,
         Message::DetailLoaded {
             detail: Box::new(detail),
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         },
     );
     handle_key(&mut app, press(KeyCode::Char('t')))?;
@@ -2284,10 +1333,9 @@ fn reconnect_reissues_a_loading_image() -> TestResult {
 
 #[test]
 fn reconnect_reissues_a_loading_view_feed() -> TestResult {
-    let mut app = saved_views_app()?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
+    let mut app = saved_view_app()?;
 
-    let key = app.view().ok_or("a view surface is open")?.key();
+    let key = active_key(&app).ok_or("the view has a feed")?;
     app.workspace
         .feeds
         .get_or_default(&key)
@@ -2353,15 +1401,14 @@ fn an_unbound_key_inside_a_picker_keeps_an_async_error_visible() -> TestResult {
 #[test]
 fn a_background_feed_refresh_does_not_clear_an_error_status() -> TestResult {
     let mut app = list_app_with_issue();
-    let key = app.active_feed_key().ok_or("an active feed")?;
+    let key = active_key(&app).ok_or("an active feed")?;
     app.ui.status = Some(Status::Error("boom".into()));
 
     apply(
         &mut app,
         Message::FeedLoaded {
-            key,
             request: FeedRequest::Refresh,
-            page: Page::single(vec![sample_issue("i1", "DAN-1")]),
+            feed: FeedPayload::for_key(key, Page::single(vec![sample_issue("i1", "DAN-1")])),
         },
     )?;
 
@@ -2450,31 +1497,7 @@ fn switching_the_workspace_clears_the_ui_pointing_at_the_old_one() -> TestResult
         matches!(app.overlay(), Overlay::None),
         "an overlay holding the old workspace's issue id must not survive the switch"
     );
-    assert!(app.focus().is_panel(LeftPanel::MyWork));
-    assert!(app.view().is_none());
-
-    Ok(())
-}
-
-#[test]
-fn esc_from_detail_focuses_my_work() -> TestResult {
-    let mut app = detail_app();
-
-    handle_key(&mut app, press(KeyCode::Esc))?;
-
-    assert!(app.focus().is_panel(LeftPanel::MyWork));
-
-    Ok(())
-}
-
-#[test]
-fn status_action_requires_an_opened_issue() -> TestResult {
-    let mut app = list_app_with_issue();
-
-    let commands = edit(&mut app, 's')?;
-
-    assert!(app.picker().is_none());
-    assert!(commands.is_none());
+    assert!(app.focus() == Focus::List);
 
     Ok(())
 }
@@ -2490,66 +1513,6 @@ fn s_opens_status_picker_once_issue_is_loaded() -> TestResult {
         Some(Effect::Api(ApiCommand::LoadStates { team_id })) if team_id.as_str() == "t_pizza" => {}
         other => return Err(format!("expected LoadStates for t_pizza, got {other:?}").into()),
     }
-
-    Ok(())
-}
-
-#[test]
-fn m_enters_comments_mode_and_selects_the_first_comment() -> TestResult {
-    let mut app = detail_app_with_comments()?;
-
-    let command = handle_key(&mut app, press(KeyCode::Char('m')))?;
-
-    assert!(matches!(
-        app.focus(),
-        Focus::Detail(DetailFocus {
-            origin: Origin::Panel(LeftPanel::MyWork),
-            view: DetailView::Comments { .. },
-            ..
-        })
-    ));
-    assert_eq!(app.comment_cursor(), Some(0));
-    assert!(command.is_none());
-
-    Ok(())
-}
-
-#[test]
-fn m_reports_when_there_are_no_comments() -> TestResult {
-    let mut app = detail_app();
-
-    handle_key(&mut app, press(KeyCode::Char('m')))?;
-
-    assert!(matches!(
-        app.focus(),
-        Focus::Detail(DetailFocus {
-            origin: Origin::Panel(LeftPanel::MyWork),
-            view: DetailView::Reading { .. },
-            ..
-        })
-    ));
-    assert_eq!(app.ui.status, Some(Status::NoComments));
-
-    Ok(())
-}
-
-#[test]
-fn esc_in_comments_mode_returns_to_reading_then_leaves() -> TestResult {
-    let mut app = detail_app_with_comments()?;
-    handle_key(&mut app, press(KeyCode::Char('m')))?;
-
-    handle_key(&mut app, press(KeyCode::Esc))?;
-    assert!(matches!(
-        app.focus(),
-        Focus::Detail(DetailFocus {
-            origin: Origin::Panel(LeftPanel::MyWork),
-            view: DetailView::Reading { .. },
-            ..
-        })
-    ));
-
-    handle_key(&mut app, press(KeyCode::Esc))?;
-    assert!(app.focus().is_panel(LeftPanel::MyWork));
 
     Ok(())
 }
@@ -2615,36 +1578,6 @@ fn submitting_a_reply_posts_with_the_thread_parent() -> TestResult {
             assert_eq!(parent.as_str(), "c1");
         }
         other => return Err(format!("expected a threaded CreateComment, got {other:?}").into()),
-    }
-
-    Ok(())
-}
-
-#[test]
-fn commenting_from_a_view_targets_the_selected_issue_not_the_stale_detail() -> TestResult {
-    let mut app = saved_views_app()?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    load_view_feed(&mut app, "v1", vec![sample_issue("i2", "DAN2-8")])?;
-
-    app.workspace
-        .set_detail(sample_detail("i1", "DAN2-7"), app.now);
-
-    handle_key(&mut app, press(KeyCode::Char('c')))?;
-    handle_key(&mut app, press(KeyCode::Char('k')))?;
-
-    let command = handle_key(&mut app, ctrl('s'))?;
-
-    match command {
-        Some(Effect::Api(ApiCommand::CreateComment {
-            issue_id,
-            body,
-            parent_id: None,
-            ..
-        })) => {
-            assert_eq!(issue_id.as_str(), "i2");
-            assert_eq!(body, "k");
-        }
-        other => return Err(format!("expected CreateComment for i2, got {other:?}").into()),
     }
 
     Ok(())
@@ -2734,7 +1667,7 @@ fn comment_edited_refetches_the_thread_from_the_top() -> TestResult {
     match command {
         Some(Effect::Api(ApiCommand::LoadDetail {
             target,
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         })) if target.as_str() == "i1" => {}
         other => {
             return Err(
@@ -2805,11 +1738,13 @@ fn ctrl_d_still_pages_in_comments_mode() -> TestResult {
     let mut app = detail_app_with_comments()?;
     handle_key(&mut app, press(KeyCode::Char('m')))?;
 
+    render_to_string(&mut app, 60, 8);
+
     let command = handle_key(&mut app, ctrl('d'))?;
 
     assert!(app.confirm().is_none());
     assert!(command.is_none());
-    assert_ne!(app.comment_cursor(), Some(0));
+    assert!(app.ui.reading.conversation > 0);
 
     Ok(())
 }
@@ -2827,18 +1762,11 @@ fn comment_deleted_stays_in_comments_and_refetches() -> TestResult {
     )?;
 
     assert!(app.workspace.detail().in_flight());
-    assert!(matches!(
-        app.focus(),
-        Focus::Detail(DetailFocus {
-            origin: Origin::Panel(LeftPanel::MyWork),
-            view: DetailView::Comments { .. },
-            ..
-        })
-    ));
+    assert_eq!(app.focus(), Focus::Main(Face::Conversation));
     match command {
         Some(Effect::Api(ApiCommand::LoadDetail {
             target,
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         })) if target.as_str() == "i1" => {}
         other => {
             return Err(
@@ -2862,58 +1790,12 @@ fn a_shrunk_thread_clamps_the_comment_selection() -> TestResult {
         &mut app,
         Message::DetailLoaded {
             detail: Box::new(detail),
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         },
     )?;
 
     assert_eq!(app.comment_cursor(), Some(1));
-    assert!(matches!(
-        app.focus(),
-        Focus::Detail(DetailFocus {
-            origin: Origin::Panel(LeftPanel::MyWork),
-            view: DetailView::Comments { .. },
-            ..
-        })
-    ));
-
-    Ok(())
-}
-
-#[test]
-fn deleting_the_last_comment_falls_back_to_reading() -> TestResult {
-    let mut app = detail_app_with_comments()?;
-    handle_key(&mut app, press(KeyCode::Char('m')))?;
-
-    let mut detail = app.workspace.detail().value().cloned().ok_or("detail")?;
-    detail.comments.clear();
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(detail),
-            reveal: Reveal::Top,
-        },
-    )?;
-
-    assert!(matches!(
-        app.focus(),
-        Focus::Detail(DetailFocus {
-            origin: Origin::Panel(LeftPanel::MyWork),
-            view: DetailView::Reading { .. },
-            ..
-        })
-    ));
-
-    Ok(())
-}
-
-#[test]
-fn comment_action_requires_an_opened_issue() -> TestResult {
-    let mut app = list_app_with_issue();
-
-    let commands = handle_key(&mut app, press(KeyCode::Char('c')))?;
-
-    assert!(app.editor().is_none());
-    assert!(commands.is_none());
+    assert_eq!(app.focus(), Focus::Main(Face::Conversation));
 
     Ok(())
 }
@@ -3031,7 +1913,7 @@ fn comment_posted_refetches_the_thread_and_reveals_the_bottom() -> TestResult {
     match command {
         Some(Effect::Api(ApiCommand::LoadDetail {
             target,
-            reveal: Reveal::Bottom,
+            reveal: Reveal::NewestComment,
         })) if target.as_str() == "i1" => {}
         other => {
             return Err(
@@ -3056,14 +1938,7 @@ fn posting_from_comments_mode_stays_in_comments_and_reveals_the_new_comment() ->
     )?;
 
     assert!(app.workspace.detail().in_flight());
-    assert!(matches!(
-        app.focus(),
-        Focus::Detail(DetailFocus {
-            origin: Origin::Panel(LeftPanel::MyWork),
-            view: DetailView::Comments { .. },
-            ..
-        })
-    ));
+    assert_eq!(app.focus(), Focus::Main(Face::Conversation));
     match command {
         Some(Effect::Api(ApiCommand::LoadDetail {
             target,
@@ -3105,96 +1980,6 @@ fn newest_comment_reveal_selects_the_new_comment() -> TestResult {
     )?;
 
     assert_eq!(app.comment_cursor(), Some(3));
-
-    Ok(())
-}
-
-#[test]
-fn a_bottom_reveal_scrolls_to_the_new_comment() -> TestResult {
-    let mut app = detail_app();
-
-    app.open_detail_focus(DetailFocus::reading(
-        IssueId::from_raw("i1"),
-        Origin::Panel(LeftPanel::MyWork),
-    ));
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i1", "DAN-1")),
-            reveal: Reveal::Bottom,
-        },
-    )?;
-
-    assert_eq!(app.reading_scroll(), Some(Scroll::Bottom));
-
-    Ok(())
-}
-
-#[test]
-fn find_step_after_a_bottom_reveal_is_render_independent() -> TestResult {
-    let mut without_frame = tall_reading_app()?;
-    let mut with_frame = tall_reading_app()?;
-
-    render_to_string(&mut without_frame, 60, 12);
-    render_to_string(&mut with_frame, 60, 12);
-    without_frame.ui.find_query = Some("needle".into());
-    with_frame.ui.find_query = Some("needle".into());
-
-    handle_key(&mut without_frame, press(KeyCode::Char('G')))?;
-    handle_key(&mut with_frame, press(KeyCode::Char('G')))?;
-
-    render_to_string(&mut with_frame, 60, 12);
-
-    handle_key(&mut without_frame, press(KeyCode::Char('n')))?;
-    handle_key(&mut with_frame, press(KeyCode::Char('n')))?;
-
-    assert_eq!(
-        scroll_line(&without_frame)?,
-        scroll_line(&with_frame)?,
-        "find_step must land in the same place whether or not a frame rendered after G"
-    );
-
-    Ok(())
-}
-
-#[test]
-fn a_bottom_reveal_does_not_hand_find_a_max_sentinel() -> TestResult {
-    let mut app = detail_app();
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i1", "DAN-1")),
-            reveal: Reveal::Bottom,
-        },
-    )?;
-    assert_eq!(app.reading_scroll(), Some(Scroll::Bottom));
-
-    assert_ne!(
-        app.focused_selection(),
-        Some(usize::MAX),
-        "a bottom reveal must not masquerade as a concrete line index for find_step"
-    );
-
-    Ok(())
-}
-
-#[test]
-fn opening_a_detail_starts_at_the_top() -> TestResult {
-    let mut app = detail_app();
-
-    app.open_detail_focus(DetailFocus::reading(
-        IssueId::from_raw("i1"),
-        Origin::Panel(LeftPanel::MyWork),
-    ));
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i1", "DAN-1")),
-            reveal: Reveal::Top,
-        },
-    )?;
-
-    assert_eq!(app.reading_scroll(), Some(Scroll::Top));
 
     Ok(())
 }
@@ -3406,13 +2191,13 @@ fn a_warm_status_picker_opens_from_cache_without_refetching() -> TestResult {
 #[test]
 fn a_failed_detail_fetch_marks_the_cell_and_shows_an_error() -> TestResult {
     let mut app = list_app_with_issue();
-    handle_key(&mut app, press(KeyCode::Enter))?;
+    enter(&mut app);
     assert!(app.workspace.detail().in_flight());
 
     apply(
         &mut app,
         Message::Failed {
-            target: FailureTarget::Detail,
+            target: FailureTarget::Detail(IssueRef::Id(IssueId::from_raw("i1"))),
             error: RequestError::Other("boom".into()),
         },
     )?;
@@ -3627,8 +2412,7 @@ fn esc_closes_picker_without_updating() -> TestResult {
 #[test]
 fn open_and_yank_do_nothing_without_a_selected_issue() -> TestResult {
     let mut app = App::new();
-    app.focus_my_work();
-    app.ui.list_state.select(None);
+    app.reveal_focused(None);
 
     for key in ['o', 'y'] {
         let commands = handle_key(&mut app, press(KeyCode::Char(key)))?;
@@ -3644,7 +2428,7 @@ fn open_and_yank_do_nothing_without_a_selected_issue() -> TestResult {
 #[test]
 fn go_prefix_then_g_jumps_to_the_top() -> TestResult {
     let mut app = list_app_with_issues();
-    app.ui.list_state.select(Some(2));
+    app.reveal_focused(Some(3));
 
     handle_key(&mut app, press(KeyCode::Char('g')))?;
     assert!(app.prefix().is_some());
@@ -3653,7 +2437,7 @@ fn go_prefix_then_g_jumps_to_the_top() -> TestResult {
 
     assert!(app.prefix().is_none());
     assert!(commands.is_none());
-    assert_eq!(app.ui.list_state.selected(), Some(0));
+    assert_eq!(selected(&app), Some("DAN-1"));
 
     Ok(())
 }
@@ -3661,11 +2445,10 @@ fn go_prefix_then_g_jumps_to_the_top() -> TestResult {
 #[test]
 fn capital_g_jumps_to_the_bottom() -> TestResult {
     let mut app = list_app_with_issues();
-    app.ui.list_state.select(Some(0));
 
     handle_key(&mut app, press(KeyCode::Char('G')))?;
 
-    assert_eq!(app.ui.list_state.selected(), Some(2));
+    assert_eq!(selected(&app), Some("DAN-3"));
 
     Ok(())
 }
@@ -3686,90 +2469,10 @@ fn go_prefix_cancels_on_an_unbound_key() -> TestResult {
 }
 
 #[test]
-fn gi_opens_a_jump_input_that_loads_the_referenced_issue() -> TestResult {
-    let mut app = App::new();
-
-    handle_key(&mut app, press(KeyCode::Char('g')))?;
-    handle_key(&mut app, press(KeyCode::Char('i')))?;
-    assert_eq!(
-        app.input().map(|i| i.purpose.clone()),
-        Some(InputPurpose::Jump)
-    );
-
-    for c in "dan2-7".chars() {
-        handle_key(&mut app, press(KeyCode::Char(c)))?;
-    }
-    let commands = handle_key(&mut app, press(KeyCode::Enter))?;
-
-    assert!(matches!(app.focus(), Focus::Detail(..)));
-    assert!(app.workspace.detail().in_flight());
-    assert!(app.input().is_none());
-    match commands {
-        Some(Effect::Api(ApiCommand::LoadDetail { target, .. })) if target.as_str() == "DAN2-7" => {
-        }
-        other => return Err(format!("expected LoadDetail(DAN2-7), got {other:?}").into()),
-    }
-
-    Ok(())
-}
-
-#[test]
-fn a_detail_fetched_by_identifier_is_applied_and_reanchored_to_its_id() -> TestResult {
-    let mut app = App::new();
-
-    handle_key(&mut app, press(KeyCode::Char('g')))?;
-    handle_key(&mut app, press(KeyCode::Char('i')))?;
-    for c in "dan2-7".chars() {
-        handle_key(&mut app, press(KeyCode::Char(c)))?;
-    }
-    handle_key(&mut app, press(KeyCode::Enter))?;
-
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i1", "DAN2-7")),
-            reveal: Reveal::Top,
-        },
-    )?;
-
-    assert!(
-        app.open_detail().is_some(),
-        "a detail asked for by identifier must still be presented"
-    );
-    match app.focus() {
-        Focus::Detail(detail) => assert_eq!(detail.issue, IssueRef::Id(IssueId::from_raw("i1"))),
-        other => return Err(format!("expected detail focus, got {other:?}").into()),
-    }
-
-    Ok(())
-}
-
-#[test]
-fn a_detail_for_an_issue_no_longer_open_is_dropped() -> TestResult {
-    let mut app = detail_app();
-
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i9", "DAN-9")),
-            reveal: Reveal::Top,
-        },
-    )?;
-
-    assert_eq!(
-        app.open_detail().map(|detail| detail.id.as_str()),
-        Some("i1"),
-        "a late response for another issue must not replace the open one"
-    );
-
-    Ok(())
-}
-
-#[test]
 fn input_backspace_edits_the_buffer() -> TestResult {
     let mut app = App::new();
     handle_key(&mut app, press(KeyCode::Char('g')))?;
-    handle_key(&mut app, press(KeyCode::Char('i')))?;
+    handle_key(&mut app, press(KeyCode::Char('s')))?;
 
     for c in "ovenX".chars() {
         handle_key(&mut app, press(KeyCode::Char(c)))?;
@@ -3806,7 +2509,7 @@ fn slash_filters_the_current_list_in_place() -> TestResult {
     for c in "dan-2".chars() {
         handle_key(&mut app, press(KeyCode::Char(c)))?;
     }
-    assert_eq!(app.ui.list_state.selected(), Some(1));
+    assert_eq!(selected(&app), Some("DAN-2"));
 
     handle_key(&mut app, press(KeyCode::Enter))?;
     assert!(app.find().is_none());
@@ -3835,13 +2538,15 @@ fn slash_finds_comments_in_comments_mode() -> TestResult {
 
 #[test]
 fn slash_scrolls_the_reading_pane_to_a_match() -> TestResult {
-    let mut app = detail_app_with_comments()?;
+    let mut app = tall_reading_app()?;
+    render_to_string(&mut app, 100, 16);
+
     assert_eq!(scroll_line(&app)?, 0);
 
     handle_key(&mut app, press(KeyCode::Char('/')))?;
     assert!(app.find().is_some(), "/ must open find in the reading pane");
 
-    for c in "another root".chars() {
+    for c in "needle".chars() {
         handle_key(&mut app, press(KeyCode::Char(c)))?;
     }
 
@@ -3864,8 +2569,12 @@ fn slash_scrolls_the_reading_pane_to_a_match() -> TestResult {
 
 #[test]
 fn n_steps_between_matches_in_the_reading_pane() -> TestResult {
-    let mut app = detail_app_with_comments()?;
-    app.ui.find_query = Some("root".into());
+    let mut app = detail_app();
+    let mut detail = app.workspace.detail().value().cloned().ok_or("detail")?;
+    detail.description = Some(["needle", "x", "x", "needle"].join("\n\n") + &"\n\nx".repeat(40));
+    app.workspace.set_detail(detail, app.now);
+    render_to_string(&mut app, 100, 16);
+    app.ui.find_query = Some("needle".into());
 
     handle_key(&mut app, press(KeyCode::Char('n')))?;
     let first = scroll_line(&app)?;
@@ -3896,16 +2605,15 @@ fn n_and_capital_n_cycle_matches() -> TestResult {
         ],
     );
     app.ui.find_query = Some("dan-2".into());
-    app.ui.list_state.select(Some(0));
 
     handle_key(&mut app, press(KeyCode::Char('n')))?;
-    assert_eq!(app.ui.list_state.selected(), Some(1));
+    assert_eq!(selected(&app), Some("DAN-2"));
 
     handle_key(&mut app, press(KeyCode::Char('n')))?;
-    assert_eq!(app.ui.list_state.selected(), Some(3));
+    assert_eq!(selected(&app), Some("DAN-2B"));
 
     handle_key(&mut app, press(KeyCode::Char('N')))?;
-    assert_eq!(app.ui.list_state.selected(), Some(1));
+    assert_eq!(selected(&app), Some("DAN-2"));
 
     Ok(())
 }
@@ -3913,17 +2621,17 @@ fn n_and_capital_n_cycle_matches() -> TestResult {
 #[test]
 fn esc_cancels_find_and_restores_selection() -> TestResult {
     let mut app = list_app_with_issues();
-    app.ui.list_state.select(Some(2));
+    app.reveal_focused(Some(3));
 
     handle_key(&mut app, press(KeyCode::Char('/')))?;
     for c in "dan-1".chars() {
         handle_key(&mut app, press(KeyCode::Char(c)))?;
     }
-    assert_eq!(app.ui.list_state.selected(), Some(0));
+    assert_eq!(selected(&app), Some("DAN-1"));
 
     handle_key(&mut app, press(KeyCode::Esc))?;
     assert!(app.find().is_none());
-    assert_eq!(app.ui.list_state.selected(), Some(2));
+    assert_eq!(selected(&app), Some("DAN-3"));
 
     Ok(())
 }
@@ -3951,201 +2659,10 @@ fn find_matches_on_state_name_and_esc_exits_search() -> TestResult {
     handle_key(&mut app, press(KeyCode::Enter))?;
 
     assert_eq!(app.ui.find_query.as_deref(), Some("in progress"));
-    assert_eq!(app.ui.list_state.selected(), Some(1));
+    assert_eq!(selected(&app), Some("DAN-2"));
 
     handle_key(&mut app, press(KeyCode::Esc))?;
     assert!(app.ui.find_query.is_none());
-
-    Ok(())
-}
-
-#[test]
-fn gg_and_capital_g_navigate_inside_the_menu() -> TestResult {
-    let mut app = detail_app();
-    handle_key(&mut app, press(KeyCode::Char('?')))?;
-    let first = app.menu().and_then(|m| m.selected_action());
-
-    handle_key(&mut app, press(KeyCode::Char('G')))?;
-    let last = app.menu().and_then(|m| m.selected_action());
-    assert!(app.menu().is_some());
-    assert_ne!(first, last);
-
-    handle_key(&mut app, press(KeyCode::Char('g')))?;
-    assert!(app.prefix().is_some());
-    handle_key(&mut app, press(KeyCode::Char('g')))?;
-    assert!(app.menu().is_some());
-    assert_eq!(app.menu().and_then(|m| m.selected_action()), first);
-
-    Ok(())
-}
-
-#[test]
-fn gs_searches_then_enter_opens_a_result() -> TestResult {
-    let mut app = App::new();
-
-    handle_key(&mut app, press(KeyCode::Char('g')))?;
-    handle_key(&mut app, press(KeyCode::Char('s')))?;
-    assert_eq!(
-        app.input().map(|i| i.purpose.clone()),
-        Some(InputPurpose::Search)
-    );
-
-    for c in "oven".chars() {
-        handle_key(&mut app, press(KeyCode::Char(c)))?;
-    }
-    let search = handle_key(&mut app, press(KeyCode::Enter))?;
-
-    assert!(app.search().is_some());
-    match search {
-        Some(Effect::Api(ApiCommand::LoadFeed {
-            key: FeedKey::Search(term),
-            request: FeedRequest::Refresh,
-        })) if term == "oven" => {}
-        other => return Err(format!("expected a search feed load for oven, got {other:?}").into()),
-    }
-
-    apply(
-        &mut app,
-        Message::FeedLoaded {
-            key: FeedKey::Search("oven".into()),
-            request: FeedRequest::Refresh,
-            page: Page::single(vec![sample_issue("i9", "DAN2-7")]),
-        },
-    )?;
-    assert_eq!(search_len(&app, "oven"), 1);
-
-    let open = handle_key(&mut app, press(KeyCode::Enter))?;
-
-    assert!(matches!(app.focus(), Focus::Detail(..)));
-    assert!(app.search().is_none());
-    match open {
-        Some(Effect::Api(ApiCommand::LoadDetail { target, .. })) if target.as_str() == "i9" => {}
-        other => return Err(format!("expected LoadDetail(i9), got {other:?}").into()),
-    }
-
-    Ok(())
-}
-
-#[test]
-fn reloading_a_detail_opened_from_search_refreshes_my_work_not_recent() -> TestResult {
-    let mut app = App::new();
-    handle_key(&mut app, press(KeyCode::Char('g')))?;
-    handle_key(&mut app, press(KeyCode::Char('s')))?;
-    for c in "oven".chars() {
-        handle_key(&mut app, press(KeyCode::Char(c)))?;
-    }
-    handle_key(&mut app, press(KeyCode::Enter))?;
-
-    apply(
-        &mut app,
-        Message::FeedLoaded {
-            key: FeedKey::Search("oven".into()),
-            request: FeedRequest::Refresh,
-            page: Page::single(vec![sample_issue("i9", "DAN2-7")]),
-        },
-    )?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    assert!(matches!(app.focus(), Focus::Detail(..)));
-
-    let active = app.active_feed_key().ok_or("an active MyWork feed")?;
-    let commands = effects(handle_key_all(&mut app, press(KeyCode::Char('r'))))?;
-
-    let feeds: Vec<&FeedKey> = commands
-        .iter()
-        .filter_map(|command| match command {
-            Effect::Api(ApiCommand::LoadFeed { key, .. }) => Some(key),
-            _ => None,
-        })
-        .collect();
-
-    assert_eq!(
-        feeds,
-        vec![&active],
-        "a search-opened detail reloads the MyWork feed its origin resolves to"
-    );
-    assert!(commands
-        .iter()
-        .any(|command| matches!(command, Effect::Api(ApiCommand::LoadDetail { .. }))));
-
-    Ok(())
-}
-
-#[test]
-fn esc_from_a_search_result_returns_to_the_results() -> TestResult {
-    let mut app = App::new();
-    handle_key(&mut app, press(KeyCode::Char('g')))?;
-    handle_key(&mut app, press(KeyCode::Char('s')))?;
-    for c in "oven".chars() {
-        handle_key(&mut app, press(KeyCode::Char(c)))?;
-    }
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    apply(
-        &mut app,
-        Message::FeedLoaded {
-            key: FeedKey::Search("oven".into()),
-            request: FeedRequest::Refresh,
-            page: Page::single(vec![
-                sample_issue("i8", "DAN-1"),
-                sample_issue("i9", "DAN-2"),
-            ]),
-        },
-    )?;
-
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    assert!(matches!(app.focus(), Focus::Detail(..)));
-    assert!(app.search().is_none());
-
-    handle_key(&mut app, press(KeyCode::Esc))?;
-    assert!(app.search().is_some());
-    assert_eq!(search_len(&app, "oven"), 2);
-
-    Ok(())
-}
-
-#[test]
-fn esc_from_a_list_opened_detail_goes_home_not_search() -> TestResult {
-    let mut app = list_app_with_issue();
-
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    assert!(matches!(app.focus(), Focus::Detail(..)));
-
-    handle_key(&mut app, press(KeyCode::Esc))?;
-    assert!(app.focus().is_panel(LeftPanel::MyWork));
-    assert!(app.search().is_none());
-
-    Ok(())
-}
-
-#[test]
-fn esc_from_a_detail_searched_inside_a_view_returns_to_the_search() -> TestResult {
-    let mut app = saved_views_app()?;
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    assert!(app.focus().is_view());
-
-    handle_key(&mut app, press(KeyCode::Char('g')))?;
-    handle_key(&mut app, press(KeyCode::Char('s')))?;
-    for c in "oven".chars() {
-        handle_key(&mut app, press(KeyCode::Char(c)))?;
-    }
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    apply(
-        &mut app,
-        Message::FeedLoaded {
-            key: FeedKey::Search("oven".into()),
-            request: FeedRequest::Refresh,
-            page: Page::single(vec![sample_issue("i8", "DAN-1")]),
-        },
-    )?;
-    assert!(app.search().is_some());
-
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    assert!(matches!(app.focus(), Focus::Detail(..)));
-
-    handle_key(&mut app, press(KeyCode::Esc))?;
-    assert!(
-        app.search().is_some(),
-        "escaping a detail opened from a search inside a view must return to the search results"
-    );
 
     Ok(())
 }
@@ -4163,145 +2680,12 @@ fn transient_status_clears_on_the_next_key() -> TestResult {
 }
 
 #[test]
-fn history_boundary_sets_no_status() -> TestResult {
-    let mut app = App::new();
-    app.open_detail_focus(DetailFocus::reading(
-        IssueId::from_raw("i1"),
-        Origin::Panel(LeftPanel::MyWork),
-    ));
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i1", "DAN-1")),
-            reveal: Reveal::Top,
-        },
-    )?;
-
-    let command = handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
-    )?;
-
-    assert!(command.is_none());
-    assert!(app.ui.status.is_none());
-
-    Ok(())
-}
-
-#[test]
-fn opening_a_detail_keeps_the_source_panel_expanded() -> TestResult {
-    let mut app = list_app_with_issue();
-
-    handle_key(&mut app, press(KeyCode::Enter))?;
-
-    assert!(matches!(
-        app.focus(),
-        Focus::Detail(DetailFocus {
-            origin: Origin::Panel(LeftPanel::MyWork),
-            view: DetailView::Reading { .. },
-            ..
-        })
-    ));
-
-    Ok(())
-}
-
-#[test]
-fn opening_from_recently_viewed_keeps_that_panel_expanded() -> TestResult {
-    let mut app = App::new();
-    app.open_detail_focus(DetailFocus::reading(
-        IssueId::from_raw("i1"),
-        Origin::Panel(LeftPanel::MyWork),
-    ));
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i1", "DAN-1")),
-            reveal: Reveal::Top,
-        },
-    )?;
-
-    handle_key(&mut app, press(KeyCode::Char('2')))?;
-    assert!(app.focus().is_panel(LeftPanel::Recent));
-
-    handle_key(&mut app, press(KeyCode::Enter))?;
-
-    assert!(matches!(
-        app.focus(),
-        Focus::Detail(DetailFocus {
-            origin: Origin::Panel(LeftPanel::Recent),
-            view: DetailView::Reading { .. },
-            ..
-        })
-    ));
-
-    Ok(())
-}
-
-#[test]
-fn tab_and_shift_tab_walk_history_in_the_detail_pane() -> TestResult {
-    let mut app = App::new();
-    app.open_detail_focus(DetailFocus::reading(
-        IssueId::from_raw("i1"),
-        Origin::Panel(LeftPanel::MyWork),
-    ));
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i1", "DAN-1")),
-            reveal: Reveal::Top,
-        },
-    )?;
-    app.open_detail_focus(DetailFocus::reading(
-        IssueId::from_raw("i2"),
-        Origin::Panel(LeftPanel::MyWork),
-    ));
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i2", "DAN-2")),
-            reveal: Reveal::Top,
-        },
-    )?;
-
-    let back = handle_key(&mut app, press(KeyCode::BackTab))?;
-    match back {
-        Some(Effect::Api(ApiCommand::LoadDetail { target, .. })) if target.as_str() == "i1" => {}
-        other => return Err(format!("expected Shift-Tab to load i1, got {other:?}").into()),
-    }
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i1", "DAN-1")),
-            reveal: Reveal::Top,
-        },
-    )?;
-
-    let forward = handle_key(&mut app, press(KeyCode::Tab))?;
-    match forward {
-        Some(Effect::Api(ApiCommand::LoadDetail { target, .. })) if target.as_str() == "i2" => {}
-        other => return Err(format!("expected Tab to load i2, got {other:?}").into()),
-    }
-
-    Ok(())
-}
-
-#[test]
-fn tab_outside_the_detail_pane_still_cycles_panels() -> TestResult {
-    let mut app = App::new();
-
-    handle_key(&mut app, press(KeyCode::Tab))?;
-
-    assert!(app.focus().is_panel(LeftPanel::Recent));
-
-    Ok(())
-}
-
-#[test]
 fn ctrl_d_and_ctrl_u_scroll_the_detail_by_half_a_page() -> TestResult {
     let mut app = detail_app();
-    app.ui.viewport = 20;
-    app.ui.detail_scroll_max = 40;
+    app.ui.drawn.ticket = Pane {
+        rows: 20,
+        scroll_max: 40,
+    };
 
     handle_key(
         &mut app,
@@ -4321,129 +2705,27 @@ fn ctrl_d_and_ctrl_u_scroll_the_detail_by_half_a_page() -> TestResult {
 #[test]
 fn ctrl_d_pages_the_focused_list_without_wrapping() -> TestResult {
     let mut app = list_app_with_issues();
-    app.ui.viewport = 4;
-    app.ui.list_state.select(Some(0));
+    app.ui.drawn.list_rows = 4;
 
     handle_key(
         &mut app,
         KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
     )?;
-    assert_eq!(app.ui.list_state.selected(), Some(2));
+    assert_eq!(selected(&app), Some("DAN-3"));
 
     handle_key(
         &mut app,
         KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
     )?;
-    assert_eq!(app.ui.list_state.selected(), Some(2));
+    assert_eq!(selected(&app), Some("DAN-3"));
 
     Ok(())
-}
-
-#[test]
-fn opening_issues_records_history_and_ctrl_o_goes_back() -> TestResult {
-    let mut app = App::new();
-
-    app.open_detail_focus(DetailFocus::reading(
-        IssueId::from_raw("i1"),
-        Origin::Panel(LeftPanel::MyWork),
-    ));
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i1", "DAN-1")),
-            reveal: Reveal::Top,
-        },
-    )?;
-    app.open_detail_focus(DetailFocus::reading(
-        IssueId::from_raw("i2"),
-        Origin::Panel(LeftPanel::MyWork),
-    ));
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i2", "DAN-2")),
-            reveal: Reveal::Top,
-        },
-    )?;
-
-    assert_eq!(app.workspace.recently_viewed.len(), 2);
-    let [newest, oldest] = app.workspace.recently_viewed.as_slice() else {
-        return Err("expected exactly two recently viewed issues".into());
-    };
-    assert_eq!(newest.id.as_str(), "i2");
-    assert_eq!(oldest.id.as_str(), "i1");
-
-    let back = handle_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
-    )?;
-    match back {
-        Some(Effect::Api(ApiCommand::LoadDetail { target, .. })) if target.as_str() == "i1" => {}
-        other => return Err(format!("expected Ctrl-o to load i1, got {other:?}").into()),
-    }
-
-    app.open_detail_focus(DetailFocus::reading(
-        IssueId::from_raw("i1"),
-        Origin::Panel(LeftPanel::MyWork),
-    ));
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i1", "DAN-1")),
-            reveal: Reveal::Top,
-        },
-    )?;
-    assert_eq!(
-        app.workspace.recently_viewed.len(),
-        2,
-        "re-viewing must not duplicate"
-    );
-    assert_eq!(app.workspace.recent_state.selected(), Some(1));
-
-    Ok(())
-}
-
-#[test]
-fn enter_on_recently_viewed_reopens_the_issue() -> TestResult {
-    let mut app = App::new();
-    app.open_detail_focus(DetailFocus::reading(
-        IssueId::from_raw("i1"),
-        Origin::Panel(LeftPanel::MyWork),
-    ));
-    apply(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(sample_detail("i1", "DAN-1")),
-            reveal: Reveal::Top,
-        },
-    )?;
-    app.workspace.bust_detail();
-    app.focus_panel(LeftPanel::Recent);
-    app.workspace.recent_state.select(Some(0));
-
-    let commands = handle_key(&mut app, press(KeyCode::Enter))?;
-
-    assert!(matches!(app.focus(), Focus::Detail(..)));
-    match commands {
-        Some(Effect::Api(ApiCommand::LoadDetail { target, .. })) if target.as_str() == "i1" => {}
-        other => return Err(format!("expected LoadDetail(i1), got {other:?}").into()),
-    }
-
-    Ok(())
-}
-
-fn search_len(app: &App, term: &str) -> usize {
-    app.workspace
-        .feeds
-        .get(&FeedKey::Search(term.to_string()))
-        .map_or(0, |feed| feed.items().len())
 }
 
 fn seed_active(app: &mut App, issues: Vec<IssueSummary>) {
-    let ViewKind::Issues(filter) = &app.active_view().kind else {
+    let Some(key) = active_key(app) else {
         return;
     };
-    let key = FeedKey::Issues(filter.clone());
     app.workspace
         .feeds
         .insert(key, Feed::ready(Page::single(issues), app.now));
@@ -4556,18 +2838,13 @@ fn opening_an_issue_fetches_no_image_until_asked() -> TestResult {
     let mut detail = sample_detail("i1", "DAN2-7");
     detail.description = Some(format!("look\n\n![trace]({url})"));
 
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i1")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
+    enter(&mut app);
 
     let opened = effects(apply_all(
         &mut app,
         Message::DetailLoaded {
             detail: Box::new(detail.clone()),
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         },
     ))?;
 
@@ -4589,7 +2866,7 @@ fn opening_an_issue_fetches_no_image_until_asked() -> TestResult {
         &mut app,
         Message::DetailLoaded {
             detail: Box::new(detail),
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         },
     ))?;
 
@@ -4611,17 +2888,12 @@ fn capital_i_opens_the_description_image_and_requests_it() -> TestResult {
     let mut detail = sample_detail("i1", "DAN2-7");
     detail.description = Some(format!("look\n\n![trace]({url})"));
 
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i1")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
+    enter(&mut app);
     apply_all(
         &mut app,
         Message::DetailLoaded {
             detail: Box::new(detail),
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         },
     );
     handle_key(&mut app, press(KeyCode::Char('t')))?;
@@ -4665,17 +2937,12 @@ fn t_toggles_an_image_between_collapsed_and_expanded() -> TestResult {
     let mut detail = sample_detail("i1", "DAN2-7");
     detail.description = Some(format!("look\n\n![trace]({url})"));
 
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i1")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
+    enter(&mut app);
     apply_all(
         &mut app,
         Message::DetailLoaded {
             detail: Box::new(detail),
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         },
     );
 
@@ -4714,106 +2981,6 @@ fn expanding_an_image_is_forgotten_on_a_workspace_switch() -> TestResult {
     Ok(())
 }
 
-fn tall_comment_app() -> TestResult<App> {
-    let mut app = list_app_with_issue();
-    let mut detail = sample_detail("i1", "DAN2-7");
-
-    detail.comments = vec![
-        linear_tui::api::Comment {
-            id: CommentId::from_raw("c1"),
-            parent_id: None,
-            author: Some("dan".into()),
-            is_mine: true,
-            body: (0..40)
-                .map(|n| format!("line {n}"))
-                .collect::<Vec<_>>()
-                .join("\n\n"),
-            created_at: Default::default(),
-            reactions: Vec::new(),
-        },
-        linear_tui::api::Comment {
-            id: CommentId::from_raw("c2"),
-            parent_id: None,
-            author: Some("dan".into()),
-            is_mine: true,
-            body: "second".into(),
-            created_at: Default::default(),
-            reactions: Vec::new(),
-        },
-    ];
-
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i1")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
-    apply_all(
-        &mut app,
-        Message::DetailLoaded {
-            detail: Box::new(detail),
-            reveal: Reveal::Top,
-        },
-    );
-
-    app.ui.viewport = 10;
-    app.ui.comment_scroll_max = 30;
-    handle_key(&mut app, press(KeyCode::Char('m')))?;
-
-    Ok(app)
-}
-
-#[test]
-fn j_scrolls_within_a_tall_comment_before_advancing() -> TestResult {
-    let mut app = tall_comment_app()?;
-
-    assert_eq!(app.comment_cursor(), Some(0));
-    assert_eq!(app.ui.comment_scroll, 0);
-
-    handle_key(&mut app, press(KeyCode::Char('j')))?;
-
-    assert_eq!(
-        app.comment_cursor(),
-        Some(0),
-        "a tall comment scrolls before the cursor moves"
-    );
-    assert!(app.ui.comment_scroll > 0);
-
-    Ok(())
-}
-
-#[test]
-fn j_advances_once_a_tall_comment_is_exhausted() -> TestResult {
-    let mut app = tall_comment_app()?;
-
-    app.ui.comment_scroll = app.ui.comment_scroll_max;
-
-    handle_key(&mut app, press(KeyCode::Char('j')))?;
-
-    assert_eq!(
-        app.comment_cursor(),
-        Some(1),
-        "the cursor advances at the end"
-    );
-    assert_eq!(app.ui.comment_scroll, 0, "a new comment starts at its top");
-
-    Ok(())
-}
-
-#[test]
-fn k_scrolls_back_up_within_a_comment() -> TestResult {
-    let mut app = tall_comment_app()?;
-
-    app.ui.comment_scroll = 8;
-
-    handle_key(&mut app, press(KeyCode::Char('k')))?;
-
-    assert_eq!(app.comment_cursor(), Some(0));
-    assert!(app.ui.comment_scroll < 8);
-
-    Ok(())
-}
-
 #[test]
 fn stepping_through_the_popover_fetches_each_image() -> TestResult {
     let mut app = list_app_with_issue();
@@ -4823,17 +2990,12 @@ fn stepping_through_the_popover_fetches_each_image() -> TestResult {
     let mut detail = sample_detail("i1", "DAN2-7");
     detail.description = Some(format!("![one]({first})\n\n![two]({second})"));
 
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i1")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
+    enter(&mut app);
     apply_all(
         &mut app,
         Message::DetailLoaded {
             detail: Box::new(detail),
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         },
     );
 
@@ -4872,17 +3034,12 @@ fn a_failed_image_settles_its_cell() -> TestResult {
     let mut detail = sample_detail("i1", "DAN2-7");
     detail.description = Some(format!("look\n\n![trace]({url})"));
 
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i1")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
+    enter(&mut app);
     apply_all(
         &mut app,
         Message::DetailLoaded {
             detail: Box::new(detail),
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         },
     );
     handle_key(&mut app, press(KeyCode::Char('t')))?;
@@ -4946,17 +3103,12 @@ fn t_in_reading_mode_shows_only_the_description_images() -> TestResult {
         reactions: Vec::new(),
     }];
 
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i1")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
+    enter(&mut app);
     apply_all(
         &mut app,
         Message::DetailLoaded {
             detail: Box::new(detail),
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         },
     );
 
@@ -4973,29 +3125,25 @@ fn t_in_reading_mode_shows_only_the_description_images() -> TestResult {
 
 #[test]
 fn opening_another_issue_frees_the_previous_issues_images() -> TestResult {
-    let mut app = list_app_with_issue();
+    let mut app = list_app_with_issues();
     let url = upload("trace.png")?;
 
     let mut first = sample_detail("i1", "DAN2-7");
     first.description = Some(format!("look\n\n![trace]({url})"));
 
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i1")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
+    enter(&mut app);
     apply_all(
         &mut app,
         Message::DetailLoaded {
             detail: Box::new(first),
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         },
     );
     handle_key(&mut app, press(KeyCode::Char('t')))?;
 
     assert!(app.workspace.image(&url).is_some());
 
+    move_reading(&mut app, Direction::Next);
     app.workspace
         .set_detail(sample_detail("i2", "DAN2-8"), app.now);
 
@@ -5009,41 +3157,31 @@ fn opening_another_issue_frees_the_previous_issues_images() -> TestResult {
 
 #[test]
 fn expansion_does_not_follow_a_url_into_another_issue() -> TestResult {
-    let mut app = list_app_with_issue();
+    let mut app = list_app_with_issues();
     let url = upload("pixel.gif")?;
     let mut first = sample_detail("i1", "DAN2-7");
     first.description = Some(format!("![shot]({url})"));
     let mut second = sample_detail("i2", "DAN2-8");
     second.description = Some("nothing to see".into());
 
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i1")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
+    enter(&mut app);
     apply_all(
         &mut app,
         Message::DetailLoaded {
             detail: Box::new(first.clone()),
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         },
     );
     handle_key(&mut app, press(KeyCode::Char('t')))?;
 
     assert!(app.workspace.expanded_images().contains(&url));
 
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i2")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
+    move_reading(&mut app, Direction::Next);
     apply_all(
         &mut app,
         Message::DetailLoaded {
             detail: Box::new(second),
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         },
     );
 
@@ -5052,17 +3190,12 @@ fn expansion_does_not_follow_a_url_into_another_issue() -> TestResult {
         "leaving the issue forgets the consent"
     );
 
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i1")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
+    enter(&mut app);
     let reopened = effects(apply_all(
         &mut app,
         Message::DetailLoaded {
             detail: Box::new(first),
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         },
     ))?;
 
@@ -5225,34 +3358,6 @@ fn mention_selection(app: &App) -> Option<usize> {
 }
 
 #[test]
-fn acting_during_a_detail_fetch_targets_the_descended_issue() -> TestResult {
-    let mut app = App::new();
-    app.focus_my_work();
-    seed_active(&mut app, vec![sample_issue("i2", "DAN-2")]);
-    app.ui.list_state.select(Some(0));
-    app.workspace.recently_viewed = vec![sample_issue("i1", "DAN-1")];
-    app.focus_panel(LeftPanel::Recent);
-    app.workspace.recent_state.select(Some(0));
-
-    handle_key(&mut app, press(KeyCode::Enter))?;
-    assert!(matches!(app.focus(), Focus::Detail(..)));
-    assert!(app.open_detail().is_none(), "the detail is still loading");
-
-    let command = handle_key(&mut app, press(KeyCode::Char('y')))?;
-    match command {
-        Some(Effect::Platform(PlatformCommand::CopyToClipboard(url))) => assert!(
-            url.contains("DAN-1"),
-            "acting must target the descended issue, not another panel's selection, got {url}"
-        ),
-        other => {
-            return Err(format!("expected a yank for the descended issue, got {other:?}").into())
-        }
-    }
-
-    Ok(())
-}
-
-#[test]
 fn a_reply_to_a_reply_is_shown_and_actionable() -> TestResult {
     let mut app = detail_app();
     let mut detail = app.workspace.detail().value().cloned().ok_or("detail")?;
@@ -5284,22 +3389,21 @@ fn a_reply_to_a_reply_is_shown_and_actionable() -> TestResult {
 #[test]
 fn updating_an_issue_revalidates_the_list_in_place_without_blanking_it() -> TestResult {
     let mut app = App::new();
-    app.focus_my_work();
-    let key = app.active_feed_key().ok_or("no active feed")?;
+    let key = active_key(&app).ok_or("no active feed")?;
     app.workspace.feeds.insert(
         key.clone(),
         Feed::ready(Page::single(vec![sample_issue("i1", "DAN-1")]), app.now),
     );
 
-    apply(
+    apply_all(
         &mut app,
         Message::IssueUpdated {
             id: IssueId::from_raw("i1"),
         },
-    )?;
+    );
 
     assert_eq!(
-        app.active_issues().len(),
+        app.workspace.issues_in(&app.here().show).len(),
         1,
         "invalidation must revalidate in place, not blank the visible list"
     );
@@ -5318,20 +3422,21 @@ fn updating_an_issue_revalidates_the_list_in_place_without_blanking_it() -> Test
 #[test]
 fn a_second_refresh_does_not_race_a_first_still_in_flight() -> TestResult {
     let mut app = list_app_with_issue();
+    app.follow_selection();
 
-    let first = handle_key(&mut app, press(KeyCode::Char('r')))?;
-    assert!(matches!(
-        first,
-        Some(Effect::Api(ApiCommand::LoadFeed {
+    let first = effects(handle_key_all(&mut app, press(KeyCode::Char('r'))))?;
+    assert!(first.iter().any(|command| matches!(
+        command,
+        Effect::Api(ApiCommand::LoadFeed {
             request: FeedRequest::Refresh,
             ..
-        }))
-    ));
+        })
+    )));
 
     let second = handle_key(&mut app, press(KeyCode::Char('r')))?;
     assert!(
         second.is_none(),
-        "a second refresh while one is in flight must not put a second request on the wire"
+        "a second refresh while one is in flight must not put a second request on the wire, got {second:?}"
     );
 
     Ok(())
@@ -5383,14 +3488,14 @@ fn a_stale_detail_reply_settles_the_revalidating_cell() -> TestResult {
     let mut app = detail_app();
     app.workspace.begin_detail();
     handle_key(&mut app, press(KeyCode::Esc))?;
-    assert!(app.focus().is_panel(LeftPanel::MyWork));
+    assert!(app.focus() == Focus::List);
     assert!(app.workspace.detail().in_flight());
 
     apply(
         &mut app,
         Message::DetailLoaded {
             detail: Box::new(sample_detail("i1", "DAN2-7")),
-            reveal: Reveal::Top,
+            reveal: Reveal::Keep,
         },
     )?;
 
@@ -5402,36 +3507,229 @@ fn a_stale_detail_reply_settles_the_revalidating_cell() -> TestResult {
     Ok(())
 }
 
-fn reloads_detail(effects: &Effects) -> bool {
-    effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::Api(ApiCommand::LoadDetail { .. })))
+fn filter(text: &str) -> TestResult<linear_tui::api::IssueFilter> {
+    Ok(Query::parse(text)
+        .map_err(|error| format!("{error:?}"))?
+        .filter()
+        .clone())
 }
 
-fn load_view_feed(app: &mut App, id: &str, issues: Vec<IssueSummary>) -> TestResult {
-    apply(
-        app,
-        Message::FeedLoaded {
-            key: FeedKey::View(ViewId::from_raw(id)),
-            request: FeedRequest::Refresh,
-            page: Page::single(issues),
+fn reloads_detail(commands: &Effects) -> bool {
+    commands
+        .iter()
+        .any(|command| matches!(command, Effect::Api(ApiCommand::LoadDetail { .. })))
+}
+
+fn saved_view_app() -> TestResult<App> {
+    let mut app = App::new();
+    apply_all(
+        &mut app,
+        Message::CustomViewsLoaded(vec![
+            saved_view("v1", "Urgent"),
+            saved_view("v2", "Menu ideas"),
+        ]),
+    );
+    app.workspace
+        .panels
+        .peek(Source::parse("view/v1slug").map_err(|error| format!("{error:?}"))?);
+    app.follow_selection();
+
+    Ok(app)
+}
+
+fn listed(app: &App) -> Vec<String> {
+    app.listing()
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            linear_tui::tui::panels::Row::Issue(row) => Some(row.issue.identifier.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn view_reply(grouping: GroupBy, ordering: Order) -> Message {
+    let mut urgent = sample_issue("i2", "DAN-2");
+    urgent.priority = linear_tui::api::Priority::Urgent;
+
+    Message::FeedLoaded {
+        request: FeedRequest::Refresh,
+        feed: FeedPayload::View {
+            id: ViewId::from_raw("v1"),
+            loaded: linear_tui::api::ViewPage {
+                page: Page::single(vec![sample_issue("i1", "DAN-1"), urgent]),
+                preferences: linear_tui::api::ViewPreferences { grouping, ordering },
+            },
         },
-    )?;
+    }
+}
+
+fn cycle_sort_until_listed(app: &mut App) {
+    for _ in 0..4 {
+        handle_key_all(app, press(KeyCode::Char('v')));
+        handle_key_all(app, press(KeyCode::Char('s')));
+
+        if app.here().sort == Some(SortBy::Manual) {
+            return;
+        }
+    }
+}
+
+#[test]
+fn a_view_tab_starts_from_the_views_own_ordering_and_keeps_it_over_a_restart() -> TestResult {
+    let mut app = saved_view_app()?;
+    let by_priority = Order::Priority(OrderDirection::Usual);
+
+    apply_all(&mut app, view_reply(GroupBy::None, by_priority));
+    assert_eq!(listed(&app), ["DAN-2", "DAN-1"]);
+
+    let restored = app.persisted_cache();
+    let mut restarted = saved_view_app()?;
+    linear_tui::tui::update::restore_feeds(&mut restarted, restored);
+    assert_eq!(listed(&restarted), ["DAN-2", "DAN-1"]);
+
+    apply_all(
+        &mut app,
+        view_reply(GroupBy::None, Order::Priority(OrderDirection::Reversed)),
+    );
+    assert_eq!(listed(&app), ["DAN-1", "DAN-2"]);
 
     Ok(())
 }
 
+#[test]
+fn a_choice_made_before_a_view_loads_survives_its_preferences() -> TestResult {
+    let mut app = saved_view_app()?;
+
+    cycle_sort_until_listed(&mut app);
+    for _ in 0..5 {
+        handle_key_all(&mut app, press(KeyCode::Char('v')));
+        handle_key_all(&mut app, press(KeyCode::Char('g')));
+    }
+    apply_all(
+        &mut app,
+        view_reply(GroupBy::None, Order::Priority(OrderDirection::Usual)),
+    );
+
+    assert_eq!(app.here().group, Some(GroupBy::Status));
+    assert_eq!(app.here().sort, Some(SortBy::Manual));
+    assert_eq!(listed(&app), ["DAN-1", "DAN-2"]);
+
+    Ok(())
+}
+
+#[test]
+fn a_choice_equal_to_the_views_own_survives_the_view_changing() -> TestResult {
+    let mut app = saved_view_app()?;
+    apply_all(&mut app, view_reply(GroupBy::None, Order::Listed));
+
+    cycle_sort_until_listed(&mut app);
+    apply_all(
+        &mut app,
+        view_reply(GroupBy::None, Order::Priority(OrderDirection::Usual)),
+    );
+
+    assert_eq!(listed(&app), ["DAN-1", "DAN-2"]);
+
+    Ok(())
+}
+
+#[test]
+fn a_feed_cut_short_on_disk_is_loaded_again_at_startup() -> TestResult {
+    for source in ["view/v1slug", "ENG-1"] {
+        let open = || -> TestResult<App> {
+            let mut app = saved_view_app()?;
+            app.workspace
+                .panels
+                .peek(Source::parse(source).map_err(|error| format!("{error:?}"))?);
+            app.follow_selection();
+            Ok(app)
+        };
+        let mut app = open()?;
+        let key = active_key(&app).ok_or("a feed")?;
+        let mut items: Vec<IssueSummary> = (0..150)
+            .map(|n| sample_issue(&format!("i{n}"), &format!("DAN-{n}")))
+            .collect();
+        items.last_mut().ok_or("an issue")?.priority = Priority::Urgent;
+
+        apply_all(
+            &mut app,
+            Message::FeedLoaded {
+                request: FeedRequest::Refresh,
+                feed: FeedPayload::for_key(key.clone(), Page::single(items)),
+            },
+        );
+
+        let mut restarted = open()?;
+        linear_tui::tui::update::restore_feeds(&mut restarted, app.persisted_cache());
+        let commands = linear_tui::tui::update::initial_commands(&mut restarted);
+
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                Effect::Api(ApiCommand::LoadFeed { key: loaded, .. }) if *loaded == key
+            )),
+            "{source} is not loaded again"
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn a_negated_state_term_still_hides_finished_tickets() -> TestResult {
+    let mut app = App::new();
+    app.workspace
+        .panels
+        .peek(Source::parse("assignee:me -state:todo").map_err(|error| format!("{error:?}"))?);
+    app.follow_selection();
+    let key = active_key(&app).ok_or("a feed")?;
+    let mut closed = sample_issue("i2", "DAN-2");
+    closed.state.state_type = StateType::Completed;
+
+    apply_all(
+        &mut app,
+        Message::FeedLoaded {
+            request: FeedRequest::Refresh,
+            feed: FeedPayload::for_key(
+                key,
+                Page::single(vec![sample_issue("i1", "DAN-1"), closed]),
+            ),
+        },
+    );
+
+    assert_eq!(listed(&app), ["DAN-1"]);
+
+    Ok(())
+}
+
+fn move_reading(app: &mut App, direction: Direction) {
+    app.leave_main();
+    app.step_selection(direction);
+    enter(app);
+}
+
+fn selected(app: &App) -> Option<&str> {
+    app.selected_issue().map(|issue| issue.identifier.as_str())
+}
+
+fn active_key(app: &App) -> Option<FeedKey> {
+    app.workspace.feed_key(&app.here().show)
+}
+
+fn enter(app: &mut App) {
+    app.follow_selection();
+    let _ = handle_key_all(app, press(KeyCode::Enter));
+}
+
 fn list_app_with_issue() -> App {
     let mut app = App::new();
-    app.focus_my_work();
     seed_active(&mut app, vec![sample_issue("i1", "DAN2-7")]);
-    app.ui.list_state.select(Some(0));
     app
 }
 
 fn list_app_with_issues() -> App {
     let mut app = App::new();
-    app.focus_my_work();
     seed_active(
         &mut app,
         vec![
@@ -5440,14 +3738,13 @@ fn list_app_with_issues() -> App {
             sample_issue("i3", "DAN-3"),
         ],
     );
-    app.ui.list_state.select(Some(0));
     app
 }
 
 fn tall_reading_app() -> TestResult<App> {
     let mut app = detail_app();
     let mut detail = app.workspace.detail().value().cloned().ok_or("detail")?;
-    detail.description = Some(vec!["needle"; 40].join("\n"));
+    detail.description = Some(format!("{}needle", "filler\n\n".repeat(40)));
     app.workspace.set_detail(detail, app.now);
 
     Ok(app)
@@ -5455,12 +3752,7 @@ fn tall_reading_app() -> TestResult<App> {
 
 fn detail_app() -> App {
     let mut app = list_app_with_issue();
-    app.open_detail_focus(DetailFocus {
-        issue: IssueRef::Id(IssueId::from_raw("i1")),
-        origin: Origin::Panel(LeftPanel::MyWork),
-        view: DetailView::reading(),
-        summary: None,
-    });
+    enter(&mut app);
     app.workspace
         .set_detail(sample_detail("i1", "DAN2-7"), app.now);
     app
@@ -5470,21 +3762,8 @@ fn saved_view(id: &str, name: &str) -> linear_tui::api::SavedView {
     linear_tui::api::SavedView {
         id: ViewId::from_raw(id),
         name: name.into(),
+        slug: format!("{id}slug"),
     }
-}
-
-fn saved_views_app() -> TestResult<App> {
-    let mut app = App::new();
-    app.focus_panel(LeftPanel::SavedViews);
-    apply(
-        &mut app,
-        Message::CustomViewsLoaded(vec![
-            saved_view("v1", "Urgent"),
-            saved_view("v2", "Menu ideas"),
-        ]),
-    )?;
-
-    Ok(app)
 }
 
 fn sample_issue(id: &str, identifier: &str) -> linear_tui::api::IssueSummary {
@@ -5503,13 +3782,7 @@ fn sample_issue(id: &str, identifier: &str) -> linear_tui::api::IssueSummary {
         branch_name: format!("dan/{}", identifier.to_lowercase()),
         team_id: TeamId::from_raw("t_pizza"),
         updated_at: linear_tui::api::Timestamp::default(),
-    }
-}
-
-fn stamped_issue(id: &str, identifier: &str, updated_at: i64) -> linear_tui::api::IssueSummary {
-    linear_tui::api::IssueSummary {
-        updated_at: Timestamp::from_epoch(updated_at),
-        ..sample_issue(id, identifier)
+        parent: None,
     }
 }
 
@@ -5532,6 +3805,9 @@ fn sample_detail(id: &str, identifier: &str) -> linear_tui::api::IssueDetail {
         branch_name: format!("dan/{}", identifier.to_lowercase()),
         team_id: TeamId::from_raw("t_pizza"),
         updated_at: linear_tui::api::Timestamp::default(),
+        parent: None,
+        children: vec![],
+        pull_requests: vec![],
     }
 }
 
@@ -5877,6 +4153,19 @@ fn session(name: &str) -> linear_tui::api::Session {
         },
         org_name: "Dan's Donuts".into(),
         org_url_key: "dans-donuts".into(),
+    }
+}
+
+fn notification(id: &str, created_at: i64) -> linear_tui::api::NotificationItem {
+    linear_tui::api::NotificationItem {
+        id: linear_tui::api::NotificationId::from_raw(id),
+        title: "Something happened".into(),
+        what: "commented".into(),
+        issue: None,
+        comment_id: None,
+        created_at: Timestamp::from_epoch(created_at),
+        is_read: false,
+        grouping_key: id.into(),
     }
 }
 

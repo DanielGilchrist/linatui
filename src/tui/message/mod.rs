@@ -13,24 +13,83 @@ pub use image::*;
 use super::accounts::{AccountOrigin, CheckOutcome};
 use super::focus::Reveal;
 use crate::api::{
-    Credential, IssueDetail, IssueId, IssueSummary, Label, NotificationItem, Page, SavedView,
-    Session, StateOption, Team, TeamId, User,
+    Credential, IssueDetail, IssueFilter, IssueId, IssueSummary, Label, NotificationItem,
+    NotificationTarget, Page, SavedView, Session, StateOption, Team, TeamId, User, ViewId,
+    ViewPage, ViewPreferences,
 };
 use crate::store::Account;
 use crate::tui::feed::{FeedKey, FeedRequest};
 
 #[derive(Debug)]
+pub enum FeedPayload {
+    Issues {
+        filter: IssueFilter,
+        page: Page<IssueSummary>,
+    },
+    Search {
+        term: String,
+        page: Page<IssueSummary>,
+    },
+    View {
+        id: ViewId,
+        loaded: ViewPage,
+    },
+}
+
+pub(crate) struct FeedParts {
+    pub key: FeedKey,
+    pub page: Page<IssueSummary>,
+    pub preferences: Option<(ViewId, ViewPreferences)>,
+}
+
+impl FeedPayload {
+    pub fn for_key(key: FeedKey, page: Page<IssueSummary>) -> Self {
+        match key {
+            FeedKey::Issues(filter) => FeedPayload::Issues { filter, page },
+            FeedKey::Search(term) => FeedPayload::Search { term, page },
+            FeedKey::View(id) => FeedPayload::View {
+                id,
+                loaded: ViewPage {
+                    page,
+                    preferences: ViewPreferences::default(),
+                },
+            },
+        }
+    }
+
+    pub(crate) fn into_parts(self) -> FeedParts {
+        match self {
+            FeedPayload::Issues { filter, page } => FeedParts {
+                key: FeedKey::Issues(filter),
+                page,
+                preferences: None,
+            },
+            FeedPayload::Search { term, page } => FeedParts {
+                key: FeedKey::Search(term),
+                page,
+                preferences: None,
+            },
+            FeedPayload::View { id, loaded } => FeedParts {
+                key: FeedKey::View(id.clone()),
+                page: loaded.page,
+                preferences: Some((id, loaded.preferences)),
+            },
+        }
+    }
+}
+
+#[derive(Debug)]
 pub enum Message {
     SessionLoaded(Session),
     FeedLoaded {
-        key: FeedKey,
         request: FeedRequest,
-        page: Page<IssueSummary>,
+        feed: FeedPayload,
     },
     InboxLoaded {
         request: FeedRequest,
         page: Page<NotificationItem>,
     },
+    NotificationsMarked(NotificationTarget),
     CustomViewsLoaded(Vec<SavedView>),
     TeamsLoaded {
         teams: Vec<Team>,

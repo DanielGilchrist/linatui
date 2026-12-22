@@ -2,8 +2,8 @@
 source: tests/render.rs
 expression: "render_to_string(&mut app, 100, 22)"
 ---
-┌Assigned to me · In Progress · Inbox┐┌Preview─────────────────────────────────────────────────────┐
-│⠋  Loading…                         ││No issue selected                                           │
+╭1 [ Assigned │ My cycle ]───────────╮╭Assigned────────────────────────────────────────────────────╮
+│⠋  Loading…                         ││ Assigned                                                   │
 │                                    ││                                                            │
 │                                    ││                                                            │
 │                 ┌ Workspaces ──────────────────────────────────────────────────┐                 │
@@ -13,14 +13,14 @@ expression: "render_to_string(&mut app, 100, 22)"
 │                 │    ● Silph Co      $SILPH_API_KEY                  connected │                 │
 │                 │      Pallet Lab    browser sign-in               unreachable │                 │
 │                 │      MissingNo     API key                          rejected │                 │
-└─────────────────│                                                              │                 │
-┌Recently viewed──│  Add a workspace                                             │                 │
-│Issues you open l│    + Sign in with the browser                                │                 │
-└─────────────────│    + Paste an API key                                        │                 │
-┌Saved Views──────│    + Read a key from an environment variable                 │                 │
-│⠋  Loading…      │                                                              │                 │
-└─────────────────└──────────────────────────────────────────────────────────────┘                 │
-┌Teams───────────────────────────────┐│                                                            │
+│                 │                                                              │                 │
+│                 │  Add a workspace                                             │                 │
+│                 │    + Sign in with the browser                                │                 │
+╰─────────────────│    + Paste an API key                                        │                 │
+╭2 Queue──────────│    + Read a key from an environment variable                 │                 │
+│space on any tick│                                                              │                 │
+╰─────────────────└──────────────────────────────────────────────────────────────┘                 │
+╭3 Inbox─────────────────────────────╮│                                                            │
 │⠋  Loading…                         ││                                                            │
-└────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
- enter switch   d remove   esc close                                         Silph Co · connecting…
+╰────────────────────────────────────╯╰────────────────────────────────────────────────────────────╯
+ enter switch   d remove   esc close                                       Silph Co · connecting…

@@ -2,21 +2,26 @@ use std::collections::HashSet;
 
 use ratatui::layout::Size;
 use ratatui::style::Style;
-use ratatui::widgets::ListState;
 
 use super::cache::{Cache, CacheStatus, RefreshPolicy, Remote};
 use super::markdown;
 use super::message::EncodeImage;
+use super::panels::{Panels, Source, Tab};
 use super::render::image::{DrawnImage, EncodeFailure, Encoded, Loaded};
-use super::saved_views::SavedViewsPanel;
-use super::view::{View, ViewKind};
 use crate::api::{
-    ImageUrl, IssueDetail, IssueSummary, NotificationItem, Session, StateOption, Team, TeamId,
-    Timestamp, User,
+    ImageUrl, IssueDetail, IssueFilter, IssueId, IssueNumber, IssueRef, IssueSummary,
+    NotificationItem, NotificationTarget, ParentIssue, SavedView, Session, StateOption, Team,
+    TeamId, Timestamp, User,
 };
+use crate::api::{ViewId, ViewPreferences};
+use crate::non_empty::NonEmpty;
 use crate::tui::feed::{Feed, FeedKey, FeedStore};
+use std::collections::HashMap;
 
 const IMAGE_REFRESH: RefreshPolicy = RefreshPolicy::new(24 * 60 * 60, 7 * 24 * 60 * 60);
+const DETAIL_REFRESH: RefreshPolicy = RefreshPolicy::new(60, 7 * 24 * 60 * 60);
+const KEPT_DETAILS: usize = 60;
+const LOST_VIEW: &str = "This view was deleted, or you can't see it";
 
 #[derive(Default)]
 pub struct RenderedDetail {
@@ -29,22 +34,6 @@ impl RenderedDetail {
         std::iter::once(&self.description)
             .chain(self.comment_bodies.iter())
             .any(|rendered| rendered.images.iter().any(|image| image.url == *url))
-    }
-
-    pub fn image_urls(&self) -> Vec<ImageUrl> {
-        let mut urls: Vec<ImageUrl> = Vec::new();
-
-        let blocks = std::iter::once(&self.description).chain(self.comment_bodies.iter());
-
-        for rendered in blocks {
-            for image in &rendered.images {
-                if !urls.contains(&image.url) {
-                    urls.push(image.url.clone());
-                }
-            }
-        }
-
-        urls
     }
 
     pub fn render(detail: &IssueDetail) -> Self {
@@ -68,50 +57,23 @@ impl RenderedDetail {
     }
 }
 
-pub struct TeamsPanel {
-    pub teams: Remote<Vec<Team>>,
-    pub state: ListState,
-}
-
-impl TeamsPanel {
-    pub fn new() -> Self {
-        Self {
-            teams: Remote::default(),
-            state: ListState::default().with_selected(Some(0)),
-        }
-    }
-
-    pub fn list(&self) -> &[Team] {
-        self.teams.value().map_or(&[], Vec::as_slice)
-    }
-
-    pub fn names(&self) -> Vec<String> {
-        self.list().iter().map(|team| team.name.clone()).collect()
-    }
-
-    pub fn selected(&self) -> Option<&Team> {
-        self.state.selected().and_then(|i| self.list().get(i))
-    }
-}
-
-impl Default for TeamsPanel {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 pub struct WorkspaceData {
     pub session: Remote<Session>,
     pub feeds: FeedStore,
     pub inbox: Feed<NotificationItem>,
+    pub marking: Vec<(NotificationTarget, bool)>,
+    pub panels: Panels,
+    shown: Option<IssueId>,
     detail: Remote<IssueDetail>,
     detail_markdown: RenderedDetail,
+    kept_details: Vec<(IssueDetail, Timestamp)>,
+    roots: Vec<IssueSummary>,
     pub states: Cache<TeamId, Remote<Vec<StateOption>>>,
     pub members: Cache<TeamId, Remote<Vec<User>>>,
-    pub saved_views: SavedViewsPanel,
+    pub saved_views: Remote<Vec<SavedView>>,
+    pub view_preferences: HashMap<ViewId, ViewPreferences>,
+    pub teams: Remote<Vec<Team>>,
     pub recently_viewed: Vec<IssueSummary>,
-    pub recent_state: ListState,
-    pub teams: TeamsPanel,
     images: ImageStore,
     expanded_images: HashSet<ImageUrl>,
 }
@@ -124,22 +86,88 @@ impl WorkspaceData {
             session: Remote::default(),
             feeds: FeedStore::default(),
             inbox: Feed::default(),
+            marking: Vec::new(),
+            panels: Panels::default(),
+            shown: None,
             detail: Remote::default(),
             detail_markdown: RenderedDetail::default(),
+            kept_details: Vec::new(),
+            roots: Vec::new(),
             states: Cache::default(),
             members: Cache::default(),
-            saved_views: SavedViewsPanel::new(),
+            saved_views: Remote::default(),
+            view_preferences: HashMap::new(),
+            teams: Remote::default(),
             recently_viewed: Vec::new(),
-            recent_state: ListState::default().with_selected(Some(0)),
-            teams: TeamsPanel::new(),
             images: ImageStore::default(),
             expanded_images: HashSet::new(),
         }
     }
 
-    pub fn set_detail(&mut self, detail: IssueDetail, now: Timestamp) {
+    pub fn shown(&self) -> Option<&IssueId> {
+        self.shown.as_ref()
+    }
+
+    pub fn show(&mut self, target: Option<IssueId>) {
+        if self.shown == target {
+            return;
+        }
+
+        self.keep_shown();
+        self.shown = target;
+        self.detail_markdown = RenderedDetail::default();
+
+        let kept = self
+            .kept_details
+            .iter()
+            .position(|(detail, _)| Some(&detail.id) == self.shown.as_ref());
+
+        if let Some(at) = kept {
+            let (detail, fetched_at) = self.kept_details.remove(at);
+            self.place_detail(detail, fetched_at);
+        }
+    }
+
+    fn keep_shown(&mut self) {
+        let fetched_at = self.detail.fetched_at();
+
+        if let Some(detail) = self.detail.value().cloned() {
+            self.keep_detail(detail, fetched_at);
+        }
+
+        self.detail = Remote::default();
+    }
+
+    fn keep_detail(&mut self, detail: IssueDetail, fetched_at: Timestamp) {
+        self.kept_details.retain(|(kept, _)| kept.id != detail.id);
+        self.kept_details.push((detail, fetched_at));
+
+        if self.kept_details.len() > KEPT_DETAILS {
+            self.kept_details.remove(0);
+        }
+    }
+
+    pub fn forget_detail(&mut self, id: &IssueId) {
+        self.kept_details.retain(|(kept, _)| kept.id != *id);
+    }
+
+    pub fn set_detail(&mut self, detail: IssueDetail, now: Timestamp) -> bool {
+        self.absorb(std::slice::from_ref(&IssueSummary::from_detail(&detail)));
+
+        let is_shown = self.shown.as_ref() == Some(&detail.id);
+
+        if is_shown {
+            self.place_detail(detail, now);
+        } else {
+            self.keep_detail(detail, now);
+        }
+
+        is_shown
+    }
+
+    fn place_detail(&mut self, detail: IssueDetail, fetched_at: Timestamp) {
         self.detail_markdown = RenderedDetail::render(&detail);
-        self.detail.set(detail, now);
+        self.detail.set(detail, fetched_at);
 
         let rendered = &self.detail_markdown;
         self.images.retain(|url, _| rendered.contains_image(url));
@@ -147,17 +175,50 @@ impl WorkspaceData {
             .retain(|url| rendered.contains_image(url));
     }
 
-    pub fn bust_detail(&mut self) {
-        self.detail.bust();
-        self.detail_markdown = RenderedDetail::default();
+    pub fn begin_detail_access(&mut self, now: Timestamp) -> Option<IssueRef> {
+        let target = self.shown.clone()?;
+
+        self.detail
+            .begin_access(now, &DETAIL_REFRESH)
+            .then(|| target.into())
     }
 
-    pub fn begin_detail(&mut self) {
+    pub fn begin_detail(&mut self) -> Option<IssueRef> {
+        let target = self.shown.clone()?;
         self.detail.begin();
+
+        Some(target.into())
     }
 
-    pub fn fail_detail(&mut self, error: String) {
-        self.detail.fail(error);
+    pub fn fail_detail(&mut self, target: &IssueRef, error: String) {
+        if self.shown.as_ref().is_some_and(|id| target.matches_id(id)) {
+            self.detail.fail(error);
+        }
+    }
+
+    pub fn absorb(&mut self, issues: &[IssueSummary]) {
+        self.panels.refresh_queued(issues);
+
+        let wanted: Vec<IssueNumber> = self
+            .panels
+            .sources()
+            .into_iter()
+            .filter_map(|source| match source {
+                Source::Tree(number) => Some(number),
+                _ => None,
+            })
+            .collect();
+
+        for issue in issues {
+            let is_root = wanted
+                .iter()
+                .any(|number| number.to_string() == issue.identifier);
+
+            if is_root {
+                self.roots.retain(|root| root.id != issue.id);
+                self.roots.push(issue.clone());
+            }
+        }
     }
 
     pub fn detail(&self) -> &Remote<IssueDetail> {
@@ -169,14 +230,19 @@ impl WorkspaceData {
             session,
             feeds,
             inbox,
+            marking,
+            panels: _,
+            shown: _,
             detail,
             detail_markdown: _,
+            kept_details: _,
+            roots: _,
             states,
             members,
             saved_views,
-            recently_viewed: _,
-            recent_state: _,
+            view_preferences: _,
             teams,
+            recently_viewed: _,
             images,
             expanded_images: _,
         } = self;
@@ -184,8 +250,9 @@ impl WorkspaceData {
         session.cancel();
         detail.cancel();
         inbox.cancel();
-        saved_views.views.cancel();
-        teams.teams.cancel();
+        marking.clear();
+        saved_views.cancel();
+        teams.cancel();
 
         for feed in feeds.values_mut() {
             feed.cancel();
@@ -295,43 +362,160 @@ impl WorkspaceData {
         }
     }
 
-    pub fn overlay_render_parts(&self) -> (&FeedStore, &ImageStore) {
-        (&self.feeds, &self.images)
-    }
-
-    pub fn detail_render_parts(&self) -> (&Remote<IssueDetail>, &RenderedDetail, &ImageStore) {
-        (&self.detail, &self.detail_markdown, &self.images)
+    pub fn images(&self) -> &ImageStore {
+        &self.images
     }
 }
 
 impl WorkspaceData {
-    pub fn issues_for(&self, view: &View) -> &[IssueSummary] {
-        match &view.kind {
-            ViewKind::Issues(filter) => self
-                .feeds
-                .get(&FeedKey::Issues(filter.clone()))
-                .map_or(&[], |feed| feed.items()),
-            ViewKind::Inbox => &[],
+    pub fn views(&self) -> &[SavedView] {
+        self.saved_views.value().map_or(&[], Vec::as_slice)
+    }
+
+    pub fn view_for(&self, source: &Source) -> Option<&SavedView> {
+        match source {
+            Source::View(handle) => self.views().iter().find(|view| handle.matches(view)),
+            _ => None,
         }
     }
 
-    pub fn feed_status_for(&self, view: &View) -> CacheStatus {
-        match &view.kind {
-            ViewKind::Issues(filter) => self
-                .feeds
-                .get(&FeedKey::Issues(filter.clone()))
+    pub fn root_of(&self, source: &Source) -> Option<&IssueSummary> {
+        let Source::Tree(number) = source else {
+            return None;
+        };
+        let identifier = number.to_string();
+
+        self.roots
+            .iter()
+            .chain(self.known_issues())
+            .find(|issue| issue.identifier == identifier)
+    }
+
+    pub fn known_issues(&self) -> impl Iterator<Item = &IssueSummary> {
+        self.feeds
+            .iter()
+            .flat_map(|(_, feed)| feed.items())
+            .chain(self.inbox.items().iter().filter_map(|n| n.issue.as_ref()))
+            .chain(&self.recently_viewed)
+            .chain(&self.panels.memory().queue)
+    }
+
+    pub fn parents(&self) -> Vec<&ParentIssue> {
+        let mut parents: Vec<&ParentIssue> = Vec::new();
+
+        for parent in self
+            .known_issues()
+            .filter_map(|issue| issue.parent.as_ref())
+        {
+            if !parents.iter().any(|known| known.id == parent.id) {
+                parents.push(parent);
+            }
+        }
+
+        parents.sort_by(|a, b| a.identifier.cmp(&b.identifier));
+
+        parents
+    }
+
+    pub fn feed_key(&self, source: &Source) -> Option<FeedKey> {
+        match source {
+            Source::Inbox | Source::Recent => None,
+            Source::Queue => {
+                let ids: Vec<IssueId> = self
+                    .panels
+                    .memory()
+                    .queue
+                    .iter()
+                    .map(|issue| issue.id.clone())
+                    .collect();
+
+                NonEmpty::from_vec(ids).map(|ids| FeedKey::Issues(IssueFilter::Ids(ids)))
+            }
+            Source::View(_) => self
+                .view_for(source)
+                .map(|view| FeedKey::View(view.id.clone())),
+            Source::Tree(number) => Some(FeedKey::Issues(IssueFilter::under(number.clone()))),
+            Source::Search(text) => Some(FeedKey::Search(text.clone())),
+            Source::Filter(query) => Some(FeedKey::Issues(query.filter().clone())),
+        }
+    }
+
+    pub fn feed_for(&self, source: &Source) -> Option<&Feed<IssueSummary>> {
+        self.feeds.get(&self.feed_key(source)?)
+    }
+
+    pub fn issues_in(&self, source: &Source) -> &[IssueSummary] {
+        match source {
+            Source::Inbox => &[],
+            Source::Queue => &self.panels.memory().queue,
+            Source::Recent => &self.recently_viewed,
+            Source::View(_) | Source::Tree(_) | Source::Search(_) | Source::Filter(_) => {
+                self.feed_for(source).map_or(&[], |feed| feed.items())
+            }
+        }
+    }
+
+    pub fn status_of(&self, source: &Source) -> CacheStatus {
+        match source {
+            Source::Inbox => self.inbox.status(),
+            Source::Queue | Source::Recent => CacheStatus::Ready,
+            Source::View(_) if self.view_for(source).is_none() => match self.saved_views.status() {
+                CacheStatus::Ready => CacheStatus::Failed(LOST_VIEW.into()),
+                other => other,
+            },
+            Source::View(_) | Source::Tree(_) | Source::Search(_) | Source::Filter(_) => self
+                .feed_for(source)
                 .map_or(CacheStatus::Idle, |feed| feed.status()),
-            ViewKind::Inbox => self.inbox.status(),
         }
     }
 
-    pub fn appending_for(&self, view: &View) -> bool {
-        match &view.kind {
-            ViewKind::Issues(filter) => self
-                .feeds
-                .get(&FeedKey::Issues(filter.clone()))
-                .is_some_and(|feed| feed.appending()),
-            ViewKind::Inbox => self.inbox.appending(),
+    pub fn is_truncated(&self, source: &Source) -> bool {
+        match source {
+            Source::Inbox => self.inbox.truncated(),
+            Source::Queue | Source::Recent => false,
+            Source::View(_) | Source::Tree(_) | Source::Search(_) | Source::Filter(_) => {
+                self.feed_for(source).is_some_and(|feed| feed.truncated())
+            }
+        }
+    }
+
+    pub fn title_of(&self, tab: &Tab) -> String {
+        if let Some(name) = &tab.name {
+            return name.clone();
+        }
+
+        match &tab.show {
+            Source::Inbox => "Inbox".into(),
+            Source::Queue => "Queue".into(),
+            Source::Recent => "Recently viewed".into(),
+            Source::Search(text) => format!("\"{text}\""),
+            Source::View(_) => self
+                .view_for(&tab.show)
+                .map_or_else(|| tab.show.to_string(), |view| view.name.clone()),
+            Source::Tree(number) => self
+                .root_of(&tab.show)
+                .and_then(|root| root.title.clone())
+                .unwrap_or_else(|| number.to_string()),
+            Source::Filter(_) => match tab.show.to_string().as_str() {
+                "assignee:me" => "Assigned".into(),
+                "assignee:me cycle:current" => "My cycle".into(),
+                text => text.to_string(),
+            },
+        }
+    }
+
+    pub fn is_unread(&self, id: &IssueId) -> bool {
+        self.inbox
+            .items()
+            .iter()
+            .any(|item| !item.is_read && item.issue.as_ref().is_some_and(|issue| issue.id == *id))
+    }
+
+    pub fn mark(&mut self, target: &NotificationTarget, read: bool) {
+        for item in self.inbox.items_mut() {
+            if item.target() == *target {
+                item.is_read = read;
+            }
         }
     }
 }

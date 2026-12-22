@@ -1,6 +1,6 @@
 use cynic::{MutationBuilder, QueryBuilder};
 
-use super::{Client, PAGE_SIZE};
+use super::{Client, CATALOGUE_SIZE};
 use crate::api::error::{ApiError, ApiResult};
 use crate::api::model::{IssueDetail, IssueId, IssueRef, IssueUpdate, Label, StateOption, TeamId};
 use crate::api::queries::issue::{IssueQuery, IssueVariables};
@@ -52,7 +52,7 @@ impl IssuesApi for Client {
 
         let operation = LabelSearchQuery::build(LabelSearchVariables {
             filter,
-            first: PAGE_SIZE,
+            first: CATALOGUE_SIZE,
         });
 
         let result = self.fetch_json(operation).await?;

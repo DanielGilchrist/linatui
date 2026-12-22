@@ -2,8 +2,8 @@ use crate::api::{IssueId, ReactionTarget, TeamId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputPurpose {
-    Jump,
     Search,
+    RenameTab,
     CustomReaction {
         issue_id: IssueId,
         target: ReactionTarget,
@@ -31,6 +31,14 @@ impl Input {
             prompt,
             buffer: String::new(),
             cursor: 0,
+        }
+    }
+
+    pub fn seeded(purpose: InputPurpose, prompt: &'static str, text: &str) -> Self {
+        Self {
+            buffer: text.to_string(),
+            cursor: text.chars().count(),
+            ..Self::new(purpose, prompt)
         }
     }
 

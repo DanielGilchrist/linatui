@@ -1,6 +1,9 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::bindings::{BROWSE, CONFIRM, CTRL, INPUT, MENU, PICKER};
+use super::bindings::{
+    COMMON, CONFIRM, CONVERSATION_KEYS, CTRL, INPUT, LIST_KEYS, MAIN_KEYS, PICKER,
+};
+use crate::tui::focus::{Face, Focus};
 
 pub fn is_quit(key: &KeyEvent) -> bool {
     matches!(
@@ -12,15 +15,46 @@ pub fn is_quit(key: &KeyEvent) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Quit,
-    NextPanel,
-    PrevPanel,
-    Descend,
-    Ascend,
+    Help,
     SelectNext,
     SelectPrev,
-    NextView,
-    PrevView,
+    HalfPageDown,
+    HalfPageUp,
+    JumpToTop,
+    JumpToBottom,
+    NextPanel,
+    PrevPanel,
     JumpToPanel(usize),
+    NextTab,
+    PrevTab,
+    EnterMain,
+    SwapFace,
+    Back,
+    ScrollMainDown,
+    ScrollMainUp,
+    ToggleZoom,
+    GoPrefix,
+    Open,
+    KeepTab,
+    GoToNew,
+    SeeAll,
+    ToggleDone,
+    ToggleQueued,
+    QueueEarlier,
+    QueueLater,
+    Fold,
+    Unfold,
+    ToggleClosed,
+    Display,
+    CycleGroup,
+    CycleSort,
+    SetUp,
+    Search,
+    Find,
+    FindNext,
+    FindPrev,
+    BrowseRecent,
+    ClearRecent,
     Reload,
     OpenInBrowser,
     YankUrl,
@@ -30,33 +64,14 @@ pub enum Action {
     SetPriority,
     SetLabels,
     Comment,
-    EnterComments,
     Reply,
     EditComment,
     DeleteComment,
     React,
-    CycleGroup,
-    CycleSort,
-    ToggleZoom,
-    ViewDisplay,
-    ClearRecent,
-    GoPrefix,
-    GoToIssue,
-    JumpToTop,
-    JumpToBottom,
-    Find,
-    FindNext,
-    FindPrev,
-    Search,
-    HalfPageDown,
-    HalfPageUp,
-    HistoryBack,
-    HistoryForward,
-    Workspaces,
-    Problems,
     ViewImage,
     ToggleImages,
-    Help,
+    Workspaces,
+    Problems,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,16 +89,6 @@ pub enum ConfirmInput {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MenuInput {
-    Next,
-    Prev,
-    SectionNext,
-    SectionPrev,
-    Run,
-    Close,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputInput {
     MoveLeft,
     MoveRight,
@@ -93,20 +98,28 @@ pub enum InputInput {
 }
 
 impl Action {
-    pub fn from_key(key: KeyEvent) -> Option<Action> {
+    pub fn from_key(focus: Focus, key: KeyEvent) -> Option<Action> {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return CTRL.resolve(key);
         }
 
-        if let Some(action) = BROWSE.resolve(key) {
-            return Some(action);
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            return None;
         }
 
         if let KeyCode::Char(c @ '1'..='9') = key.code {
             return Some(Action::JumpToPanel(c as usize - '1' as usize));
         }
 
-        None
+        let own = match focus {
+            Focus::List => LIST_KEYS.resolve(key),
+            Focus::Main(Face::Ticket) => MAIN_KEYS.resolve(key),
+            Focus::Main(Face::Conversation) => CONVERSATION_KEYS
+                .resolve(key)
+                .or_else(|| MAIN_KEYS.resolve(key)),
+        };
+
+        own.or_else(|| COMMON.resolve(key))
     }
 }
 
@@ -119,12 +132,6 @@ impl PickerInput {
 impl ConfirmInput {
     pub fn from_key(key: KeyEvent) -> Option<ConfirmInput> {
         CONFIRM.resolve(key)
-    }
-}
-
-impl MenuInput {
-    pub fn from_key(key: KeyEvent) -> Option<MenuInput> {
-        MENU.resolve(key)
     }
 }
 
