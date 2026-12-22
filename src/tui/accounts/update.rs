@@ -1,7 +1,7 @@
 use crossterm::event::KeyEvent;
 
 use super::{
-    AccountOrigin, CheckOutcome, RemoveInput, WorkspaceRow, Workspaces, WorkspacesInput,
+    AccountOrigin, AddedBy, CheckOutcome, RemoveInput, WorkspaceRow, Workspaces, WorkspacesInput,
     WorkspacesMode,
 };
 use crate::api::Credential;
@@ -29,8 +29,26 @@ pub fn request_checks(app: &mut App) -> Effects {
         .collect()
 }
 
-pub fn commit_added(app: &mut App, account: Box<Account>, origin: AccountOrigin) -> Commands {
-    app.session.add_account((*account).clone(), origin);
+#[must_use]
+pub fn relist(app: &mut App, saved: Vec<Account>) -> Effects {
+    app.session.set_accounts(saved);
+
+    match app.take_overlay() {
+        Overlay::Workspaces(workspaces) => {
+            app.set_overlay(Overlay::Workspaces(workspaces.relisted(&app.session)));
+
+            request_checks(app)
+        }
+        overlay => {
+            app.set_overlay(overlay);
+
+            Effects::default()
+        }
+    }
+}
+
+pub fn commit_added(app: &mut App, account: Box<Account>, by: AddedBy) -> Commands {
+    app.session.add_account((*account).clone(), by);
 
     Commands::runtime(RuntimeCommand::OpenAddedWorkspace(account))
 }
@@ -45,13 +63,13 @@ pub fn commit_checked(
         .settle_check(workspace_key, credential, outcome, app.now);
 }
 
-pub fn commit_add_failure(app: &mut App, origin: AccountOrigin, error: RequestError) -> Commands {
+pub fn commit_add_failure(app: &mut App, by: AddedBy, error: RequestError) -> Commands {
     let report = match error {
         RequestError::Unauthorised(report) | RequestError::Other(report) => report,
     };
-    let action = match origin {
-        AccountOrigin::Saved => "Couldn't add workspace",
-        AccountOrigin::CommandLine => "Couldn't connect with --api-key",
+    let action = match by {
+        AddedBy::User | AddedBy::FirstRun => "Couldn't add workspace",
+        AddedBy::CommandLine => "Couldn't connect with --api-key",
     };
     let report = Report {
         summary: format!("{action}: {}", report.summary),
@@ -104,6 +122,10 @@ fn browse_workspaces(app: &mut App, mut workspaces: Workspaces, key: KeyEvent) -
                 origin: AccountOrigin::CommandLine,
                 ..
             }) => Outcome::set_reporting(Overlay::Workspaces(workspaces), Status::NotSaved),
+            Some(WorkspaceRow::Account {
+                origin: AccountOrigin::RemovedElsewhere,
+                ..
+            }) => Outcome::set_reporting(Overlay::Workspaces(workspaces), Status::AlreadyRemoved),
             Some(WorkspaceRow::AddBrowser | WorkspaceRow::AddKey | WorkspaceRow::AddEnvVar)
             | None => Outcome::set(Overlay::Workspaces(workspaces)),
         },

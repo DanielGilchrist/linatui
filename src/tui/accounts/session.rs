@@ -1,7 +1,7 @@
 use super::checks::{CheckOutcome, CheckState, Checks};
-use super::logins::{AccountOrigin, Login, Logins};
+use super::logins::{AccountOrigin, AddedBy, Login, Logins};
 use crate::api::{Credential, OAuthToken, Timestamp};
-use crate::store::Account;
+use crate::store::{Account, KeptLogins};
 
 const REFRESH_SKEW_SECS: i64 = 60;
 const REFRESH_DEADLINE_SECS: i64 = 60;
@@ -81,18 +81,32 @@ impl SessionState {
     }
 
     pub fn saved_accounts(&self) -> Vec<Account> {
-        self.logins.persisted()
+        self.logins
+            .kept()
+            .map(|login| login.account.clone())
+            .collect()
+    }
+
+    pub fn kept_logins(&self) -> KeptLogins {
+        KeptLogins {
+            logins: self.logins.kept().cloned().collect(),
+            active: self.saved_active().map(str::to_string),
+        }
+    }
+
+    pub fn login(&self, workspace_key: &str) -> Option<&Login> {
+        self.logins.get(workspace_key)
     }
 
     pub fn account(&self, workspace_key: &str) -> Option<&Account> {
-        self.logins.get(workspace_key).map(Login::account)
+        self.login(workspace_key).map(Login::account)
     }
 
     pub fn active_workspace(&self) -> Option<&str> {
         self.active.workspace()
     }
 
-    fn active_login(&self) -> Option<&Login> {
+    pub fn active_login(&self) -> Option<&Login> {
         self.logins.get(self.active.workspace()?)
     }
 
@@ -107,7 +121,7 @@ impl SessionState {
     pub fn saved_active(&self) -> Option<&str> {
         match self.active_origin()? {
             AccountOrigin::Saved => self.active.workspace(),
-            AccountOrigin::CommandLine => None,
+            AccountOrigin::RemovedElsewhere | AccountOrigin::CommandLine => None,
         }
     }
 
@@ -117,6 +131,7 @@ impl SessionState {
 
         Some(match login.origin() {
             AccountOrigin::Saved => name.clone(),
+            AccountOrigin::RemovedElsewhere => format!("{name} (removed elsewhere)"),
             AccountOrigin::CommandLine => format!("{name} (--api-key)"),
         })
     }
@@ -179,27 +194,24 @@ impl SessionState {
     }
 
     pub fn set_accounts(&mut self, accounts: Vec<Account>) {
-        self.logins = Logins::saved(accounts);
-
-        if self.active_login().is_none() {
-            self.active = Active::None;
-        }
+        self.logins
+            .replace_stored(accounts, self.active.workspace());
     }
 
     pub fn upsert_account(&mut self, account: Account) {
-        self.logins.add(account, AccountOrigin::Saved);
+        self.logins.add(account, AddedBy::User);
     }
 
     pub fn add_command_line_account(&mut self, account: Account) {
-        self.logins.add(account, AccountOrigin::CommandLine);
+        self.logins.add(account, AddedBy::CommandLine);
     }
 
-    pub fn add_account(&mut self, account: Account, origin: AccountOrigin) {
-        self.logins.add(account, origin);
+    pub fn add_account(&mut self, account: Account, by: AddedBy) {
+        self.logins.add(account, by);
     }
 
     pub fn remove_account(&mut self, workspace_key: &str) -> Option<Removal> {
-        let account = self.logins.remove_saved(workspace_key)?;
+        let account = self.logins.remove_kept(workspace_key)?;
         let was_active = self.active.workspace() == Some(workspace_key);
 
         if was_active {
@@ -217,6 +229,7 @@ impl SessionState {
         let known = self.logins.get(workspace_key).is_some();
 
         if known {
+            self.logins.leave_for(workspace_key);
             self.active = Active::Authenticated {
                 workspace: workspace_key.to_string(),
             };
@@ -227,6 +240,24 @@ impl SessionState {
 
     pub fn set_credential(&mut self, workspace_key: &str, credential: Credential) {
         self.logins.set_credential(workspace_key, credential);
+    }
+
+    #[must_use]
+    pub fn take_refreshed(
+        &mut self,
+        workspace_key: &str,
+        refreshed: &Credential,
+        credential: Credential,
+    ) -> bool {
+        let still_held = self
+            .account(workspace_key)
+            .is_some_and(|account| &account.credential == refreshed);
+
+        if still_held {
+            self.set_credential(workspace_key, credential);
+        }
+
+        still_held
     }
 
     pub fn active_oauth(&self) -> Option<&OAuthToken> {

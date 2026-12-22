@@ -14,7 +14,7 @@ use linear_tui::api::{
 use linear_tui::api::{Credential, ImageFetchError, ImageUrl, IssueUpdate, OAuthToken, Priority};
 use linear_tui::store::Account;
 use linear_tui::tui::accounts::{
-    AccountOrigin, AuthState, CheckOutcome, WorkspaceRow, CHECK_TTL_SECS,
+    AccountOrigin, AddedBy, AuthState, CheckOutcome, WorkspaceRow, CHECK_TTL_SECS,
 };
 use linear_tui::tui::app::{Activity, App, RECENT_CAP};
 use linear_tui::tui::cache::{CacheStatus, Remote};
@@ -134,9 +134,9 @@ fn adding_a_key_requests_account_validation() -> TestResult {
     handle_key(&mut app, press(KeyCode::Char('k')))?;
     let command = handle_key_all(&mut app, press(KeyCode::Enter));
     match command {
-        Commands::Runtime(RuntimeCommand::AddAccount { credential, origin }) => {
+        Commands::Runtime(RuntimeCommand::AddAccount { credential, by }) => {
             assert_eq!(credential, Credential::PersonalKey("k".into()));
-            assert_eq!(origin, AccountOrigin::Saved);
+            assert_eq!(by, AddedBy::User);
         }
         other => return Err(format!("expected AddAccount, got {other:?}").into()),
     }
@@ -157,7 +157,7 @@ fn account_added_is_stored_and_switched_to() -> TestResult {
         &mut app,
         Message::AccountAdded {
             account: Box::new(account),
-            origin: AccountOrigin::Saved,
+            by: AddedBy::User,
         },
     );
 
@@ -222,7 +222,7 @@ fn a_command_line_account_is_switched_to_but_never_saved() -> TestResult {
         &mut app,
         Message::AccountAdded {
             account: Box::new(account("scratch", "Scratch")),
-            origin: AccountOrigin::CommandLine,
+            by: AddedBy::CommandLine,
         },
     );
 
@@ -640,7 +640,7 @@ fn a_failed_add_opens_the_picker_when_nothing_is_connected() -> TestResult {
     apply(
         &mut app,
         Message::Failed {
-            target: FailureTarget::AddAccount(AccountOrigin::Saved),
+            target: FailureTarget::AddAccount(AddedBy::User),
             error: RequestError::Unauthorised("Linear rejected the API key".into()),
         },
     )?;
@@ -663,7 +663,7 @@ fn a_rejected_command_line_key_says_so() -> TestResult {
     apply(
         &mut app,
         Message::Failed {
-            target: FailureTarget::AddAccount(AccountOrigin::CommandLine),
+            target: FailureTarget::AddAccount(AddedBy::CommandLine),
             error: RequestError::Unauthorised("Linear rejected the API key".into()),
         },
     )?;
@@ -683,7 +683,7 @@ fn a_failed_add_does_not_expire_the_connected_workspace() -> TestResult {
     apply(
         &mut app,
         Message::Failed {
-            target: FailureTarget::AddAccount(AccountOrigin::Saved),
+            target: FailureTarget::AddAccount(AddedBy::User),
             error: RequestError::Unauthorised("Linear rejected the API key".into()),
         },
     )?;
@@ -4183,6 +4183,11 @@ fn a_token_refreshed_after_a_workspace_switch_updates_the_old_account_without_re
         &mut app,
         Message::TokenRefreshed {
             workspace_key: "ws".into(),
+            refreshed: Credential::OAuth(OAuthToken::new(
+                "access".into(),
+                Some("refresh".into()),
+                None,
+            )),
             credential: Credential::OAuth(OAuthToken::new(
                 "new-access".into(),
                 Some("new-refresh".into()),
@@ -4192,8 +4197,8 @@ fn a_token_refreshed_after_a_workspace_switch_updates_the_old_account_without_re
     );
 
     assert!(
-        command.is_empty(),
-        "a refresh for a workspace we have left must not reconnect"
+        matches!(command, Commands::Runtime(RuntimeCommand::SaveAccounts)),
+        "a refresh for a workspace we have left is saved and must not reconnect"
     );
 
     let refreshed = app
@@ -4226,7 +4231,7 @@ fn a_refresh_failure_for_an_inactive_workspace_does_not_expire_the_active_one() 
 
     apply(
         &mut app,
-        Message::RefreshFailed {
+        Message::SignInExpired {
             workspace_key: "ws".into(),
         },
     )?;
@@ -4269,6 +4274,11 @@ fn a_refreshed_token_updates_the_account_and_reconnects() -> TestResult {
         &mut app,
         Message::TokenRefreshed {
             workspace_key: "ws".into(),
+            refreshed: Credential::OAuth(OAuthToken::new(
+                "access".into(),
+                Some("refresh".into()),
+                None,
+            )),
             credential: Credential::OAuth(OAuthToken::new(
                 "new-access".into(),
                 Some("new-refresh".into()),
@@ -4303,7 +4313,7 @@ fn a_failed_refresh_prompts_reauth() -> TestResult {
 
     apply(
         &mut app,
-        Message::RefreshFailed {
+        Message::SignInExpired {
             workspace_key: "ws".into(),
         },
     )?;

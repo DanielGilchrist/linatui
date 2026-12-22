@@ -10,7 +10,7 @@ pub use failure::*;
 pub use host::*;
 pub use image::*;
 
-use super::accounts::{AccountOrigin, CheckOutcome};
+use super::accounts::{AddedBy, CheckOutcome};
 use super::focus::Reveal;
 use crate::api::{
     Credential, IssueDetail, IssueFilter, IssueId, IssueSummary, Label, NotificationItem,
@@ -149,16 +149,21 @@ pub enum Message {
     },
     AccountAdded {
         account: Box<Account>,
-        origin: AccountOrigin,
+        by: AddedBy,
     },
     LoginSucceeded {
         credential: Credential,
     },
     TokenRefreshed {
         workspace_key: String,
+        refreshed: Credential,
         credential: Credential,
     },
     RefreshFailed {
+        workspace_key: String,
+        failed: Credential,
+    },
+    SignInExpired {
         workspace_key: String,
     },
     AccountChecked {

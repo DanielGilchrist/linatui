@@ -970,6 +970,21 @@ fn workspaces_overlay_lists_saved_and_command_line_accounts() {
 }
 
 #[test]
+fn workspaces_overlay_marks_an_open_workspace_removed_elsewhere() {
+    let mut app = several_accounts();
+    app.session.set_accounts(Vec::new());
+    press_key(&mut app, 'w');
+
+    insta::assert_snapshot!(render_to_string(&mut app, 100, 22));
+
+    press_key(&mut app, 'd');
+    assert_eq!(
+        app.ui.status,
+        Some(linear_tui::tui::status::Status::AlreadyRemoved)
+    );
+}
+
+#[test]
 fn workspaces_overlay_marks_a_rejected_workspace() {
     let mut app = several_accounts();
     reject(&mut app);

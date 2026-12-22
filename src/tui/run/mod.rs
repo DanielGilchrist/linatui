@@ -13,15 +13,19 @@ use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use screen::Screen;
 use session::{
-    add_account, begin_login, dispatch_check, forget_account, persist_accounts, reconnect,
-    refresh_token, startup_connection, switch_workspace,
+    add_account, begin_login, dispatch_check, forget_account, forget_if_removed_elsewhere,
+    open_added_workspace, persist_accounts, recheck_login, reconnect, refresh_token,
+    report_unread_logins, startup_connection, switch_workspace,
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::Semaphore;
 
 use crate::api::{Credential, ImageUrl, LinearApi, Timestamp};
-use crate::store::{MemoryFile, MemoryNotSaved, MemoryStore, SavedMemory, SetupFile, StateDir};
-use crate::tui::accounts::{self, AccountOrigin};
+use crate::store::{
+    AccountsFile, MemoryFile, MemoryNotSaved, MemoryStore, OpenedAccounts, SavedMemory, SetupFile,
+    StateDir,
+};
+use crate::tui::accounts::{self, AddedBy};
 use crate::tui::app::App;
 use crate::tui::event::{Event, Generation, Lane, Redraw};
 use crate::tui::message::{
@@ -89,6 +93,7 @@ struct Runtime {
     tx: Tx,
     platform: Platform,
     state: StateDir,
+    accounts: AccountsFile,
     image_fetches: Arc<Semaphore>,
     image_encodes: Arc<Semaphore>,
 }
@@ -109,7 +114,11 @@ pub async fn run(
     let mut screen = Screen::stdout()?;
     let platform = Platform::host();
 
-    let loaded = crate::store::load_accounts(&state);
+    let OpenedAccounts {
+        file: accounts,
+        accounts: loaded,
+        complaint: unread,
+    } = AccountsFile::open(&state);
     app.session.set_accounts(loaded.accounts.clone());
 
     let conn = match bootstrap {
@@ -126,6 +135,7 @@ pub async fn run(
         tx,
         platform,
         state,
+        accounts,
         image_fetches: Arc::new(Semaphore::new(IMAGE_FETCHES)),
         image_encodes: Arc::new(Semaphore::new(IMAGE_ENCODES)),
     };
@@ -133,11 +143,7 @@ pub async fn run(
     match (&rt.conn, bootstrap) {
         (_, Bootstrap::CommandLine(key)) => {
             app.ui.status = Some(super::status::Status::ConnectingWorkspace);
-            add_account(
-                &rt,
-                Credential::PersonalKey(key),
-                AccountOrigin::CommandLine,
-            );
+            add_account(&rt, Credential::PersonalKey(key), AddedBy::CommandLine);
         }
         (Some(_), Bootstrap::Saved | Bootstrap::FirstRun { .. }) => {
             for effect in update::initial_commands(app) {
@@ -146,7 +152,7 @@ pub async fn run(
         }
         (None, Bootstrap::FirstRun { variable }) => {
             app.ui.status = Some(super::status::Status::ConnectingWorkspace);
-            add_account(&rt, Credential::EnvVar(variable), AccountOrigin::Saved);
+            add_account(&rt, Credential::EnvVar(variable), AddedBy::FirstRun);
         }
         (None, Bootstrap::Saved) => {
             for effect in accounts::open_picker(app) {
@@ -155,11 +161,17 @@ pub async fn run(
         }
     }
 
+    if let Some(complaint) = unread {
+        report_unread_logins(app, complaint);
+    }
+
     crossterm::execute!(screen.writer(), EnableFocusChange)?;
     let outcome = watch(&mut screen, app, &mut rt, &mut rx).await;
     let _ = crossterm::execute!(screen.writer(), DisableFocusChange);
 
-    let saved = save_memory(app, &mut rt).map_err(|error| anyhow!(error));
+    let saved = save_memory(app, &mut rt);
+    let forgotten = forget_if_removed_elsewhere(&rt, app);
+    let saved = saved.and(forgotten).map_err(|error| anyhow!(error));
 
     match (outcome, saved) {
         (Err(stopped), Err(unsaved)) => Err(stopped.context(unsaved)),
@@ -378,17 +390,19 @@ fn settle_disconnected_store(rt: &Runtime) {
 
 fn run_runtime(rt: &mut Runtime, app: &mut App, command: RuntimeCommand) {
     match command {
-        RuntimeCommand::SwitchWorkspace(account) => switch_workspace(rt, app, *account),
-        RuntimeCommand::OpenAddedWorkspace(account) => {
-            persist_accounts(&rt.state, app);
-            switch_workspace(rt, app, *account);
-        }
-        RuntimeCommand::AddAccount { credential, origin } => add_account(rt, credential, origin),
+        RuntimeCommand::SwitchWorkspace(account) => switch_workspace(rt, app, &account),
+        RuntimeCommand::OpenAddedWorkspace(account) => open_added_workspace(rt, app, &account),
+        RuntimeCommand::SaveAccounts => persist_accounts(rt, app),
+        RuntimeCommand::AddAccount { credential, by } => add_account(rt, credential, by),
         RuntimeCommand::ForgetAccount {
             account,
             was_active,
         } => forget_account(rt, app, &account, was_active),
         RuntimeCommand::RefreshToken { workspace_key } => refresh_token(rt, app, workspace_key),
+        RuntimeCommand::RecheckLogin {
+            workspace_key,
+            failed,
+        } => recheck_login(rt, app, workspace_key, &failed),
         RuntimeCommand::Reconnect => reconnect(rt, app),
         RuntimeCommand::BeginLogin => begin_login(rt),
         RuntimeCommand::EditSetup => {}
@@ -599,8 +613,8 @@ mod tests {
     use super::*;
     use crate::api::fixture::FixtureClient;
     use crate::api::Page;
-    use crate::store::Account;
-    use crate::tui::accounts::CheckOutcome;
+    use crate::store::{Account, KeptLogin, KeptLogins, Standing};
+    use crate::tui::accounts::{AccountOrigin, CheckOutcome};
     use crate::tui::feed::{Feed, FeedKey};
     use crate::tui::message::FeedPayload;
     use tempfile::TempDir;
@@ -618,13 +632,16 @@ mod tests {
         let make_client: ClientFactory =
             Arc::new(|_| Arc::new(FixtureClient::sample()) as Arc<dyn LinearApi>);
 
+        let state = StateDir::at(dir.path().into());
+        let accounts = AccountsFile::open(&state).file;
         let rt = Runtime {
             conn: None,
             generation: Generation::START,
             make_client,
             tx,
             platform,
-            state: StateDir::at(dir.path().into()),
+            state,
+            accounts,
             image_fetches: Arc::new(Semaphore::new(IMAGE_FETCHES)),
             image_encodes: Arc::new(Semaphore::new(IMAGE_ENCODES)),
         };
@@ -643,6 +660,10 @@ mod tests {
         ));
 
         Ok((rt, rx, dir))
+    }
+
+    fn stored(rt: &Runtime) -> crate::store::Accounts {
+        AccountsFile::open(&rt.state).accounts
     }
 
     fn store_memory(
@@ -748,11 +769,7 @@ mod tests {
     async fn an_account_added_after_a_generation_bump_still_lands() -> TestResult {
         let (mut rt, mut rx, _dir) = offline_runtime()?;
 
-        add_account(
-            &rt,
-            Credential::PersonalKey("k".into()),
-            AccountOrigin::Saved,
-        );
+        add_account(&rt, Credential::PersonalKey("k".into()), AddedBy::User);
         rt.generation = rt.generation.next();
 
         let (lane, message) = rx.recv().await.ok_or("an account reply")?;
@@ -869,7 +886,7 @@ mod tests {
         );
         app.workspace.recently_viewed.push(issue("i1"));
 
-        switch_workspace(&mut rt, &mut app, account("b"));
+        switch_workspace(&mut rt, &mut app, &account("b"));
 
         assert!(app.workspace.recently_viewed.is_empty());
         assert!(
@@ -908,7 +925,7 @@ mod tests {
         allow(0o500)?;
         save_due_memory(&mut app, &mut rt);
         save_due_memory(&mut app, &mut rt);
-        switch_workspace(&mut rt, &mut app, account("incoming"));
+        switch_workspace(&mut rt, &mut app, &account("incoming"));
         allow(0o700)?;
 
         for _ in ["the save", "the switch"] {
@@ -930,7 +947,7 @@ mod tests {
         assert_eq!(app.session.active_workspace(), Some("outgoing"));
         assert_eq!(app.workspace.panels.memory().queue.len(), 1);
 
-        switch_workspace(&mut rt, &mut app, account("incoming"));
+        switch_workspace(&mut rt, &mut app, &account("incoming"));
 
         assert_eq!(app.session.active_workspace(), Some("incoming"));
         let kept = MemoryFile::open(&rt.state, &outgoing.namespace()).memory;
@@ -959,22 +976,19 @@ mod tests {
 
         let added = Message::AccountAdded {
             account: Box::new(account("incoming")),
-            origin: AccountOrigin::Saved,
+            by: AddedBy::User,
         };
         deliver(&mut rt, &mut app, Lane::Host, added);
 
         assert_eq!(app.session.active_workspace(), Some("outgoing"));
-        assert_eq!(
-            crate::store::load_accounts(&rt.state).accounts,
-            app.session.saved_accounts()
-        );
+        assert_eq!(stored(&rt).accounts, app.session.saved_accounts());
         let (_, refusal) = rx.try_recv()?;
         assert!(
             format!("{refusal:?}").contains("switch again to leave without saving"),
             "got {refusal:?}"
         );
 
-        switch_workspace(&mut rt, &mut app, account("incoming"));
+        switch_workspace(&mut rt, &mut app, &account("incoming"));
         allow(0o600)?;
 
         assert_eq!(app.session.active_workspace(), Some("incoming"));
@@ -1001,7 +1015,7 @@ mod tests {
             |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode));
 
         allow(0o500)?;
-        switch_workspace(&mut rt, &mut app, outgoing);
+        switch_workspace(&mut rt, &mut app, &outgoing);
         allow(0o700)?;
         assert!(app
             .ui
@@ -1012,7 +1026,7 @@ mod tests {
         app.visit(|panels, left| panels.focus(1, left));
         save_due_memory(&mut app, &mut rt);
         assert_eq!(save_memory(&mut app, &mut rt), Ok(()));
-        switch_workspace(&mut rt, &mut app, account("incoming"));
+        switch_workspace(&mut rt, &mut app, &account("incoming"));
 
         assert_eq!(app.session.active_workspace(), Some("incoming"));
         assert_eq!(std::fs::read_to_string(&memory)?, "bad");
@@ -1043,7 +1057,7 @@ mod tests {
         for time in ["first", "second"] {
             app.visit(|panels, left| panels.focus(1, left));
             allow(0o500)?;
-            switch_workspace(&mut rt, &mut app, account("incoming"));
+            switch_workspace(&mut rt, &mut app, &account("incoming"));
             allow(0o700)?;
 
             assert_eq!(app.session.active_workspace(), Some("outgoing"), "{time}");
@@ -1200,7 +1214,7 @@ mod tests {
             .feeds
             .insert(key, Feed::ready(Page::single(vec![issue("i1")]), app.now));
 
-        switch_workspace(&mut rt, &mut app, account("incoming"));
+        switch_workspace(&mut rt, &mut app, &account("incoming"));
 
         let saved = crate::store::load_feeds(&rt.state, &namespace)
             .ok_or("the outgoing cache is written")?;
@@ -1227,7 +1241,7 @@ mod tests {
             credential: Credential::PersonalKey("k".into()),
         };
 
-        switch_workspace(&mut rt, &mut app, unknown);
+        switch_workspace(&mut rt, &mut app, &unknown);
 
         assert_eq!(rt.generation, Generation::START);
         assert!(rt.conn.is_none());
@@ -1243,13 +1257,13 @@ mod tests {
         let mut app = App::new();
 
         app.session.upsert_account(account("saved"));
-        switch_workspace(&mut rt, &mut app, account("saved"));
+        switch_workspace(&mut rt, &mut app, &account("saved"));
 
         app.session
             .add_command_line_account(account("command-line"));
-        switch_workspace(&mut rt, &mut app, account("command-line"));
+        switch_workspace(&mut rt, &mut app, &account("command-line"));
 
-        let stored = crate::store::load_accounts(&rt.state);
+        let stored = stored(&rt);
         assert_eq!(stored.active.as_deref(), Some("saved"));
         assert!(
             stored
@@ -1287,7 +1301,7 @@ mod tests {
             crate::tui::overlay::Overlay::Workspaces(_)
         ));
 
-        let stored = crate::store::load_accounts(&rt.state);
+        let stored = stored(&rt);
         assert_eq!(stored.accounts.len(), 1);
         assert_eq!(stored.active, None);
 
@@ -1316,6 +1330,21 @@ mod tests {
     }
 
     #[test]
+    fn logins_that_cannot_be_saved_are_reported() -> TestResult {
+        let (mut rt, _rx, dir) = offline_runtime()?;
+        let mut app = App::new();
+        app.session.upsert_account(account("ws"));
+        std::fs::write(dir.path().join("accounts.json"), r#"{"version":99}"#)?;
+
+        persist_accounts(&mut rt, &mut app);
+
+        assert!(app.ui.status.is_some_and(|status| status.is_error()));
+        assert_eq!(app.ui.problems.len(), 1);
+
+        Ok(())
+    }
+
+    #[test]
     fn an_offline_store_effect_settles_as_a_failure() -> TestResult {
         let (mut rt, mut rx, _dir) = offline_runtime()?;
 
@@ -1330,6 +1359,521 @@ mod tests {
                     format!("expected an offline store effect to settle, got {other:?}").into(),
                 )
             }
+        }
+
+        Ok(())
+    }
+
+    fn problems(app: &App) -> Vec<String> {
+        (0..app.ui.problems.len())
+            .filter_map(|index| app.ui.problems.get(index))
+            .map(|problem| format!("{} {:?}", problem.headline(), problem.occurrences()))
+            .collect()
+    }
+
+    fn signed_in(key: &str, secret: &str) -> Account {
+        Account {
+            credential: Credential::PersonalKey(secret.into()),
+            ..account(key)
+        }
+    }
+
+    fn elsewhere(rt: &Runtime, change: impl FnOnce(&mut crate::store::Accounts)) -> TestResult {
+        let OpenedAccounts {
+            mut file,
+            mut accounts,
+            ..
+        } = AccountsFile::open(&rt.state);
+        change(&mut accounts);
+        let logins = accounts
+            .accounts
+            .into_iter()
+            .map(|account| KeptLogin {
+                account,
+                standing: Standing::Added,
+            })
+            .collect();
+        let _ = file.save(&KeptLogins {
+            logins,
+            active: accounts.active,
+        })?;
+
+        Ok(())
+    }
+
+    fn in_workspaces(keys: &[&str]) -> TestResult<(Harness, App)> {
+        let (mut rt, rx, dir) = offline_runtime()?;
+        let mut app = App::new();
+
+        for key in keys {
+            app.session.upsert_account(account(key));
+        }
+        let first = keys.first().ok_or("a workspace")?;
+        switch_workspace(&mut rt, &mut app, &account(first));
+
+        Ok(((rt, rx, dir), app))
+    }
+
+    fn listed(app: &App) -> TestResult<Vec<String>> {
+        let crate::tui::overlay::Overlay::Workspaces(workspaces) = app.overlay() else {
+            return Err("the workspaces are not open".into());
+        };
+
+        Ok(workspaces
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                accounts::WorkspaceRow::Account { key, .. } => Some(key.clone()),
+                _ => None,
+            })
+            .collect())
+    }
+
+    #[tokio::test]
+    async fn a_token_refreshed_for_a_workspace_left_behind_is_saved() -> TestResult {
+        let ((mut rt, _rx, _dir), mut app) = in_workspaces(&["b", "a"])?;
+        let credential = Credential::PersonalKey("refreshed".into());
+
+        deliver(
+            &mut rt,
+            &mut app,
+            Lane::Host,
+            Message::TokenRefreshed {
+                workspace_key: "a".into(),
+                refreshed: account("a").credential,
+                credential,
+            },
+        );
+
+        assert!(stored(&rt).accounts.contains(&signed_in("a", "refreshed")));
+        assert_eq!(app.session.active_workspace(), Some("b"));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_login_added_elsewhere_is_listed_here_and_survives_the_next_save() -> TestResult {
+        let ((mut rt, _rx, _dir), mut app) = in_workspaces(&["a"])?;
+        elsewhere(&rt, |stored| stored.accounts.push(account("theirs")))?;
+        let _ = accounts::open_picker(&mut app);
+
+        persist_accounts(&mut rt, &mut app);
+        persist_accounts(&mut rt, &mut app);
+
+        assert_eq!(listed(&app)?, ["a", "theirs"]);
+        assert_eq!(stored(&rt).accounts, [account("a"), account("theirs")]);
+
+        Ok(())
+    }
+
+    fn removed_elsewhere(rt: &Runtime, key: &str) -> TestResult {
+        crate::store::forget_workspace(&rt.state, &account(key).namespace());
+
+        elsewhere(rt, |stored| {
+            stored.accounts.retain(|kept| kept.workspace_key != key);
+        })
+    }
+
+    fn readded(key: &str) -> Message {
+        Message::AccountAdded {
+            account: Box::new(account(key)),
+            by: AddedBy::User,
+        }
+    }
+
+    fn refreshed(key: &str, held: &str, secret: &str) -> Message {
+        Message::TokenRefreshed {
+            workspace_key: key.into(),
+            refreshed: Credential::PersonalKey(held.into()),
+            credential: Credential::PersonalKey(secret.into()),
+        }
+    }
+
+    fn files_of(dir: &TempDir, key: &str) -> TestResult<Vec<String>> {
+        let namespace = account(key).namespace();
+        let mut found = std::fs::read_dir(dir.path())?
+            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        found.retain(|name| name.contains(&namespace));
+        found.sort();
+
+        Ok(found)
+    }
+
+    fn save_a_setup_and_queue(rt: &mut Runtime, app: &mut App) -> TestResult {
+        let setup = app.workspace.panels.setup().clone();
+        run_effect(rt, Effect::Store(StoreCommand::SaveSetup(setup)));
+        app.workspace
+            .panels
+            .memory_mut()
+            .queue
+            .push(issue("queued"));
+
+        Ok(save_memory(app, rt)?)
+    }
+
+    #[tokio::test]
+    async fn an_open_workspace_removed_elsewhere_stays_open_until_it_is_left() -> TestResult {
+        use crate::tui::comments::{Compose, Editor};
+        use crate::tui::overlay::Overlay;
+
+        let ((mut rt, _rx, dir), mut app) = in_workspaces(&["a", "b"])?;
+        save_a_setup_and_queue(&mut rt, &mut app)?;
+        removed_elsewhere(&rt, "a")?;
+        app.set_overlay(Overlay::Editor(Editor::seeded(
+            crate::api::IssueId::from_raw("i"),
+            crate::api::TeamId::from_raw("t"),
+            Compose::Comment,
+            "a long draft",
+        )));
+
+        for (held, secret) in [("k", "first"), ("first", "second")] {
+            deliver(&mut rt, &mut app, Lane::Host, refreshed("a", held, secret));
+            assert_eq!(stored(&rt).accounts, [account("b")]);
+        }
+
+        let problems = problems(&app);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains(
+                "a was removed in another running copy. It stays open here until you leave"
+            ) && problems[0].contains("(1)"),
+            "{problems:?}"
+        );
+        assert!(matches!(app.overlay(), Overlay::Editor(_)));
+        assert_eq!(app.workspace.panels.memory().queue, [issue("queued")]);
+        assert_eq!(app.session.active_workspace(), Some("a"));
+        assert_eq!(
+            app.session.active_origin(),
+            Some(AccountOrigin::RemovedElsewhere)
+        );
+        assert_eq!(
+            app.session.active_account(),
+            Some(&signed_in("a", "second"))
+        );
+        assert!(rt.conn.is_some());
+
+        switch_workspace(&mut rt, &mut app, &account("b"));
+
+        assert_eq!(app.session.active_workspace(), Some("b"));
+        assert!(app.session.account("a").is_none());
+        assert_eq!(files_of(&dir, "a")?, Vec::<String>::new());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_workspace_found_removed_only_on_leaving_leaves_no_files() -> TestResult {
+        let ((mut rt, _rx, dir), mut app) = in_workspaces(&["a", "b"])?;
+        removed_elsewhere(&rt, "a")?;
+        save_a_setup_and_queue(&mut rt, &mut app)?;
+        assert!(!files_of(&dir, "a")?.is_empty());
+
+        forget_if_removed_elsewhere(&rt, &app)?;
+        assert_eq!(files_of(&dir, "a")?, Vec::<String>::new(), "on quitting");
+
+        save_a_setup_and_queue(&mut rt, &mut app)?;
+        switch_workspace(&mut rt, &mut app, &account("b"));
+        assert_eq!(files_of(&dir, "a")?, Vec::<String>::new(), "on switching");
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_login_that_was_never_written_keeps_its_files() -> TestResult {
+        let ((mut rt, _rx, dir), mut app) = in_workspaces(&["b"])?;
+        std::fs::write(dir.path().join("accounts.json"), r#"{"version":99}"#)?;
+        deliver(&mut rt, &mut app, Lane::Host, readded("a"));
+        save_a_setup_and_queue(&mut rt, &mut app)?;
+        let kept = files_of(&dir, "a")?;
+
+        forget_if_removed_elsewhere(&rt, &app)?;
+        switch_workspace(&mut rt, &mut app, &account("b"));
+
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(kept
+            .iter()
+            .all(|name| files_of(&dir, "a").is_ok_and(|files| files.contains(name))));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn adding_the_open_workspace_again_brings_it_back_with_everything_in_use() -> TestResult {
+        for noticed in [true, false] {
+            let ((mut rt, _rx, _dir), mut app) = in_workspaces(&["a", "b"])?;
+            save_a_setup_and_queue(&mut rt, &mut app)?;
+            removed_elsewhere(&rt, "a")?;
+
+            if noticed {
+                persist_accounts(&mut rt, &mut app);
+                crate::store::forget_workspace(&rt.state, &account("a").namespace());
+            }
+            deliver(&mut rt, &mut app, Lane::Host, readded("a"));
+            save_due_memory(&mut app, &mut rt);
+
+            assert_eq!(app.session.active_origin(), Some(AccountOrigin::Saved));
+            assert_eq!(app.session.active_workspace(), Some("a"));
+            assert!(stored(&rt).accounts.contains(&account("a")), "{noticed}");
+            let namespace = account("a").namespace();
+            assert_eq!(
+                MemoryFile::open(&rt.state, &namespace).memory.queue,
+                [issue("queued")]
+            );
+            assert!(SetupFile::open(&rt.state, &namespace).0.path().exists());
+        }
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_workspace_added_again_here_is_saved_the_first_time() -> TestResult {
+        let ((mut rt, _rx, _dir), mut app) = in_workspaces(&["b", "a"])?;
+        removed_elsewhere(&rt, "a")?;
+
+        deliver(&mut rt, &mut app, Lane::Host, readded("a"));
+
+        assert_eq!(stored(&rt).accounts, [account("b"), account("a")]);
+        assert_eq!(app.session.active_workspace(), Some("a"));
+        assert_eq!(problems(&app), Vec::<String>::new());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_workspace_added_again_elsewhere_is_saved_here_too() -> TestResult {
+        let ((mut rt, _rx, dir), mut app) = in_workspaces(&["a", "b"])?;
+        removed_elsewhere(&rt, "a")?;
+        persist_accounts(&mut rt, &mut app);
+        elsewhere(&rt, |stored| stored.accounts.push(signed_in("a", "newer")))?;
+        save_a_setup_and_queue(&mut rt, &mut app)?;
+
+        switch_workspace(&mut rt, &mut app, &account("b"));
+
+        assert_eq!(app.session.account("a"), Some(&signed_in("a", "newer")));
+        assert!(stored(&rt).accounts.contains(&signed_in("a", "newer")));
+        assert!(!files_of(&dir, "a")?.is_empty());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checks_begun_as_a_removal_is_noticed_all_finish() -> TestResult {
+        let ((mut rt, mut rx, _dir), mut app) = in_workspaces(&["a", "b"])?;
+        removed_elsewhere(&rt, "a")?;
+        app.set_overlay(crate::tui::overlay::Overlay::Workspaces(
+            accounts::Workspaces::new(&app.session),
+        ));
+
+        persist_accounts(&mut rt, &mut app);
+        assert_eq!(listed(&app)?, ["a", "b"]);
+        assert!(app.session.checks_in_flight());
+        while app.session.checks_in_flight() {
+            let (lane, message) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await?
+                .ok_or("a check reply")?;
+            deliver(&mut rt, &mut app, lane, message);
+        }
+
+        assert_eq!(
+            app.session.health("b"),
+            accounts::Health::Checked(CheckOutcome::Reachable)
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switching_to_a_workspace_removed_elsewhere_opens_it_without_saving_it() -> TestResult {
+        let ((mut rt, _rx, _dir), mut app) = in_workspaces(&["a", "b"])?;
+        removed_elsewhere(&rt, "b")?;
+
+        switch_workspace(&mut rt, &mut app, &account("b"));
+
+        assert!(rt.conn.is_some());
+        assert_eq!(
+            app.session.active_origin(),
+            Some(AccountOrigin::RemovedElsewhere)
+        );
+        assert_eq!(stored(&rt).accounts, [account("a")]);
+        assert_eq!(problems(&app).len(), 1);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_takes_a_newer_sign_in_from_elsewhere() -> TestResult {
+        let ((mut rt, _rx, _dir), mut app) = in_workspaces(&["a"])?;
+        let failed = |secret: &str| Message::RefreshFailed {
+            workspace_key: "a".into(),
+            failed: Credential::PersonalKey(secret.into()),
+        };
+        elsewhere(&rt, |stored| {
+            stored.accounts = vec![signed_in("a", "newer")]
+        })?;
+        app.session.begin_refresh(app.now);
+        let generation = rt.generation;
+
+        deliver(&mut rt, &mut app, Lane::Host, failed("k"));
+
+        assert_eq!(app.session.auth(), accounts::AuthState::Authenticated);
+        assert_eq!(app.session.active_account(), Some(&signed_in("a", "newer")));
+        assert_ne!(rt.generation, generation);
+        assert_eq!(problems(&app), Vec::<String>::new());
+
+        deliver(&mut rt, &mut app, Lane::Host, failed("k"));
+        assert_eq!(
+            app.session.auth(),
+            accounts::AuthState::Authenticated,
+            "a late failure of the old sign-in says nothing of the new one"
+        );
+
+        deliver(&mut rt, &mut app, Lane::Host, failed("newer"));
+        assert_eq!(app.session.auth(), accounts::AuthState::Unauthenticated);
+        assert_eq!(problems(&app).len(), 1);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_late_refresh_never_replaces_a_login_added_here_since() -> TestResult {
+        let ((mut rt, _rx, _dir), mut app) = in_workspaces(&["a"])?;
+        app.session.begin_refresh(app.now);
+        deliver(
+            &mut rt,
+            &mut app,
+            Lane::Host,
+            Message::AccountAdded {
+                account: Box::new(signed_in("a", "explicit")),
+                by: AddedBy::User,
+            },
+        );
+
+        deliver(&mut rt, &mut app, Lane::Host, refreshed("a", "k", "late"));
+
+        assert_eq!(stored(&rt).accounts, [signed_in("a", "explicit")]);
+        assert_eq!(
+            app.session.active_account(),
+            Some(&signed_in("a", "explicit"))
+        );
+        assert_eq!(app.session.auth(), accounts::AuthState::Authenticated);
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_refresh_never_goes_back_to_an_older_sign_in() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+
+        let ((mut rt, _rx, dir), mut app) = in_workspaces(&["a"])?;
+        let allow =
+            |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode));
+        allow(0o500)?;
+        deliver(&mut rt, &mut app, Lane::Host, refreshed("a", "k", "newer"));
+        allow(0o700)?;
+        app.session.begin_refresh(app.now);
+
+        deliver(
+            &mut rt,
+            &mut app,
+            Lane::Host,
+            Message::RefreshFailed {
+                workspace_key: "a".into(),
+                failed: Credential::PersonalKey("newer".into()),
+            },
+        );
+
+        assert_eq!(app.session.active_account(), Some(&signed_in("a", "newer")));
+        assert_eq!(app.session.auth(), accounts::AuthState::Unauthenticated);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_accounts_file_replaced_elsewhere_costs_no_login_queue_or_setup() -> TestResult {
+        let ((mut rt, _rx, dir), mut app) = in_workspaces(&["a", "b"])?;
+        save_a_setup_and_queue(&mut rt, &mut app)?;
+        std::fs::write(dir.path().join("accounts.json"), "nope")?;
+        elsewhere(&rt, |stored| stored.accounts.push(account("c")))?;
+
+        forget_if_removed_elsewhere(&rt, &app)?;
+        assert_eq!(files_of(&dir, "a")?.len(), 2);
+
+        persist_accounts(&mut rt, &mut app);
+        assert_eq!(
+            stored(&rt).accounts,
+            [account("c"), account("a"), account("b")]
+        );
+        assert_eq!(app.session.active_origin(), Some(AccountOrigin::Saved));
+        assert_eq!(problems(&app), Vec::<String>::new());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_from_elsewhere_is_used_by_the_open_connection() -> TestResult {
+        let ((mut rt, _rx, _dir), mut app) = in_workspaces(&["a"])?;
+        elsewhere(&rt, |stored| {
+            stored.accounts = vec![signed_in("a", "newer")]
+        })?;
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&asked);
+        rt.make_client = Arc::new(move |credential| {
+            if let Ok(mut seen) = seen.lock() {
+                seen.push(credential);
+            }
+            Arc::new(FixtureClient::sample())
+        });
+
+        app.session.expired();
+        let generation = rt.generation;
+
+        persist_accounts(&mut rt, &mut app);
+
+        assert_eq!(app.session.auth(), accounts::AuthState::Authenticated);
+        assert_ne!(rt.generation, generation);
+        assert_eq!(
+            asked.lock().map_err(|error| error.to_string())?.as_slice(),
+            [Credential::PersonalKey("newer".into())]
+        );
+        assert_eq!(app.session.saved_accounts(), [signed_in("a", "newer")]);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn adding_a_workspace_reports_an_accounts_problem_once_and_leaves_it_showing(
+    ) -> TestResult {
+        for (broken, said) in [
+            ("nope", "couldn't be read"),
+            (r#"{"version":99}"#, "couldn't be saved"),
+        ] {
+            let ((mut rt, _rx, dir), mut app) = in_workspaces(&["a"])?;
+            std::fs::write(dir.path().join("accounts.json"), broken)?;
+
+            deliver(
+                &mut rt,
+                &mut app,
+                Lane::Host,
+                Message::AccountAdded {
+                    account: Box::new(account("b")),
+                    by: AddedBy::User,
+                },
+            );
+
+            let problems = problems(&app);
+            assert_eq!(app.session.active_workspace(), Some("b"));
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(
+                problems[0].contains(said) && problems[0].contains("(1)"),
+                "{problems:?}"
+            );
+            assert!(app
+                .ui
+                .status
+                .as_ref()
+                .is_some_and(|status| status.is_error()));
         }
 
         Ok(())

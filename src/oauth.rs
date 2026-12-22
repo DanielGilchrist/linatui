@@ -213,7 +213,7 @@ fn code_challenge(verifier: &str) -> String {
     base64url(Sha256::digest(verifier.as_bytes()).as_slice())
 }
 
-fn random_token(bytes: usize) -> Result<String> {
+pub(crate) fn random_token(bytes: usize) -> Result<String> {
     let mut buffer = vec![0u8; bytes];
     getrandom::fill(&mut buffer)
         .map_err(|error| anyhow!("the operating system RNG failed: {error}"))?;

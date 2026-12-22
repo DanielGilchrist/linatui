@@ -1,5 +1,5 @@
 use crate::api::{IssueRef, NotificationTarget, TeamId};
-use crate::tui::accounts::AccountOrigin;
+use crate::tui::accounts::AddedBy;
 use crate::tui::comments::ComposeRecovery;
 use crate::tui::feed::FeedKey;
 use crate::tui::problems::Report;
@@ -42,6 +42,6 @@ pub enum FailureTarget {
     UserSearch,
     LabelSearch,
     Compose(Box<ComposeRecovery>),
-    AddAccount(AccountOrigin),
+    AddAccount(AddedBy),
     Ephemeral,
 }

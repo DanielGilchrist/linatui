@@ -1424,7 +1424,7 @@ fn a_failed_refresh_returns_the_held_mark_to_unread_and_says_so() -> TestResult 
 
     apply(
         &mut app,
-        Message::RefreshFailed {
+        Message::SignInExpired {
             workspace_key: "ws".into(),
         },
     );

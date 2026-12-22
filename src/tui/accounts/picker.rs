@@ -25,6 +25,7 @@ impl From<&Login> for WorkspaceRow {
             name: account.org_name.clone(),
             detail: match origin {
                 AccountOrigin::Saved => account.credential.describe(),
+                AccountOrigin::RemovedElsewhere => "removed elsewhere".into(),
                 AccountOrigin::CommandLine => "--api-key, this session only".into(),
             },
             origin,
@@ -33,6 +34,15 @@ impl From<&Login> for WorkspaceRow {
 }
 
 impl WorkspaceRow {
+    fn is_same_row(&self, other: &WorkspaceRow) -> bool {
+        match (self, other) {
+            (WorkspaceRow::Account { key, .. }, WorkspaceRow::Account { key: other, .. }) => {
+                key == other
+            }
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+
     pub fn is_account(&self) -> bool {
         matches!(self, WorkspaceRow::Account { .. })
     }
@@ -70,6 +80,27 @@ impl Workspaces {
             state: ListState::default().with_selected(Some(selected)),
             mode: WorkspacesMode::Browsing,
         }
+    }
+
+    pub(super) fn relisted(self, session: &SessionState) -> Self {
+        let relisted = Self::new(session);
+        let index = self
+            .selected()
+            .and_then(|row| relisted.rows.iter().position(|new| new.is_same_row(row)))
+            .or(self.state.selected())
+            .unwrap_or(0);
+        let mode = match self.mode {
+            WorkspacesMode::ConfirmRemove { key }
+                if session.login(&key).map(Login::origin) == Some(AccountOrigin::Saved) =>
+            {
+                WorkspacesMode::ConfirmRemove { key }
+            }
+            WorkspacesMode::ConfirmRemove { .. } | WorkspacesMode::Browsing => {
+                WorkspacesMode::Browsing
+            }
+        };
+
+        Self { mode, ..relisted }.reselect(index)
     }
 
     pub fn reselect(mut self, index: usize) -> Self {

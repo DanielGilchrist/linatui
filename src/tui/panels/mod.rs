@@ -165,7 +165,7 @@ impl Panels {
         &mut self.memory
     }
 
-    fn note_unsaved(&mut self) {
+    pub fn note_unsaved(&mut self) {
         self.unsaved = match self.unsaved {
             Unsaved::Nothing | Unsaved::Changes => Unsaved::Changes,
             failed @ Unsaved::Failed { .. } => failed,

@@ -208,7 +208,7 @@ fn account_line(
     let padded = format!("{name:<name_width$}");
     let name_style = match origin {
         AccountOrigin::Saved => theme::TEXT,
-        AccountOrigin::CommandLine => theme::TITLE,
+        AccountOrigin::RemovedElsewhere | AccountOrigin::CommandLine => theme::TITLE,
     };
 
     let badge_width = badge

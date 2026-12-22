@@ -3,7 +3,7 @@ use crate::api::{
     Session, StateOption, TeamId, User,
 };
 use crate::store::Account;
-use crate::tui::accounts::{self, AccountOrigin, AuthState, CheckOutcome};
+use crate::tui::accounts::{self, AddedBy, AuthState, CheckOutcome};
 use crate::tui::app::{App, Viewpoint};
 use crate::tui::cache::Stale;
 use crate::tui::comments;
@@ -82,14 +82,19 @@ enum Transition {
     },
     AccountAdded {
         account: Box<Account>,
-        origin: AccountOrigin,
+        by: AddedBy,
     },
     LoginSucceeded(Credential),
     TokenRefreshed {
         workspace_key: String,
+        refreshed: Credential,
         credential: Credential,
     },
     RefreshFailed {
+        workspace_key: String,
+        failed: Credential,
+    },
+    SignInExpired {
         workspace_key: String,
     },
     AccountChecked {
@@ -151,16 +156,25 @@ fn reduce(msg: Message) -> Transition {
             reveal: Reveal::Keep,
             status: None,
         },
-        Message::AccountAdded { account, origin } => Transition::AccountAdded { account, origin },
+        Message::AccountAdded { account, by } => Transition::AccountAdded { account, by },
         Message::LoginSucceeded { credential } => Transition::LoginSucceeded(credential),
         Message::TokenRefreshed {
             workspace_key,
+            refreshed,
             credential,
         } => Transition::TokenRefreshed {
             workspace_key,
+            refreshed,
             credential,
         },
-        Message::RefreshFailed { workspace_key } => Transition::RefreshFailed { workspace_key },
+        Message::RefreshFailed {
+            workspace_key,
+            failed,
+        } => Transition::RefreshFailed {
+            workspace_key,
+            failed,
+        },
+        Message::SignInExpired { workspace_key } => Transition::SignInExpired { workspace_key },
         Message::AccountChecked {
             workspace_key,
             credential,
@@ -253,31 +267,42 @@ fn commit(app: &mut App, transition: Transition) -> Commands {
 
             reload_detail(app, id, reveal).into()
         }
-        Transition::AccountAdded { account, origin } => {
-            accounts::commit_added(app, account, origin)
-        }
+        Transition::AccountAdded { account, by } => accounts::commit_added(app, account, by),
         Transition::LoginSucceeded(credential) => {
             app.ui.status = Some(Status::ConnectingWorkspace);
             Commands::runtime(RuntimeCommand::AddAccount {
                 credential,
-                origin: AccountOrigin::Saved,
+                by: AddedBy::User,
             })
         }
         Transition::TokenRefreshed {
             workspace_key,
+            refreshed,
             credential,
         } => {
-            app.session.set_credential(&workspace_key, credential);
+            if !app
+                .session
+                .take_refreshed(&workspace_key, &refreshed, credential)
+            {
+                return Commands::default();
+            }
 
             if !is_active_workspace(app, &workspace_key) {
-                return Commands::default();
+                return Commands::runtime(RuntimeCommand::SaveAccounts);
             }
 
             app.session.authenticated();
 
             Commands::runtime(RuntimeCommand::Reconnect)
         }
-        Transition::RefreshFailed { workspace_key } => {
+        Transition::RefreshFailed {
+            workspace_key,
+            failed,
+        } => Commands::runtime(RuntimeCommand::RecheckLogin {
+            workspace_key,
+            failed,
+        }),
+        Transition::SignInExpired { workspace_key } => {
             if is_active_workspace(app, &workspace_key) {
                 app.session.expired();
 
@@ -346,8 +371,8 @@ fn commit_detail(app: &mut App, detail: IssueDetail, reveal: Reveal) {
 }
 
 fn commit_failure(app: &mut App, target: FailureTarget, error: RequestError) -> Commands {
-    if let FailureTarget::AddAccount(origin) = target {
-        return accounts::commit_add_failure(app, origin, error);
+    if let FailureTarget::AddAccount(by) = target {
+        return accounts::commit_add_failure(app, by, error);
     }
 
     let expired = matches!(error, RequestError::Unauthorised(_));

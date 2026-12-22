@@ -5,7 +5,7 @@ use super::issue::{clear_recent, open_in_browser, yank_url};
 use super::nav::{back, enter, jump_edge, move_selection, scroll_half, swap_face, PEEK_SCROLL};
 use super::{Outcome, StatusEdit};
 use crate::api::Credential;
-use crate::tui::accounts::AccountOrigin;
+use crate::tui::accounts::AddedBy;
 use crate::tui::action::{self, Action, Answer, ConfirmInput, Guide, InputInput};
 use crate::tui::app::App;
 use crate::tui::comments;
@@ -189,14 +189,14 @@ fn submit_input(app: &mut App, input: Input) -> Outcome {
         InputPurpose::AddWorkspaceKey => Outcome::dismiss_reporting(
             Commands::runtime(RuntimeCommand::AddAccount {
                 credential: Credential::PersonalKey(query),
-                origin: AccountOrigin::Saved,
+                by: AddedBy::User,
             }),
             Status::ConnectingWorkspace,
         ),
         InputPurpose::AddWorkspaceEnvVar => Outcome::dismiss_reporting(
             Commands::runtime(RuntimeCommand::AddAccount {
                 credential: Credential::EnvVar(query),
-                origin: AccountOrigin::Saved,
+                by: AddedBy::User,
             }),
             Status::ConnectingWorkspace,
         ),

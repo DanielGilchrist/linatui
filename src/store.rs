@@ -1,6 +1,7 @@
 mod watched;
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -12,12 +13,15 @@ use crate::api::{
 use crate::tui::feed::{Feed, FeedKey, HasId, STALE_HORIZON};
 use crate::tui::panels::{Memory, MemoryError, ReadMemory, Setup};
 use crate::tui::workspace::WorkspaceData;
-use watched::{NotWritten, WatchedFile};
+use watched::{Locked, NotWritten, WatchedFile};
 
 const FEEDS_VERSION: u32 = 5;
 const FEED_ITEM_CAP: usize = 100;
 const ACCOUNTS_VERSION: u32 = 1;
+const FILE_ID_BYTES: usize = 16;
 const UNREADABLE: &str = "unreadable";
+#[cfg(unix)]
+const PRIVATE_MODE: u32 = 0o600;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Account {
@@ -32,9 +36,179 @@ impl Account {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    Added,
+    FirstRun,
+    Stored,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptLogin {
+    pub account: Account,
+    pub standing: Standing,
+}
+
+impl KeptLogin {
+    pub fn stored(account: Account) -> Self {
+        Self {
+            account,
+            standing: Standing::Stored,
+        }
+    }
+
+    fn merged_onto(&self, last_read: &LastRead, on_disk: Account) -> KeptLogin {
+        match self.standing {
+            Standing::Added => self.clone(),
+            Standing::Stored if last_read.has_credential_of(&on_disk) => {
+                KeptLogin::stored(Account {
+                    credential: self.account.credential.clone(),
+                    ..on_disk
+                })
+            }
+            Standing::FirstRun | Standing::Stored => KeptLogin::stored(on_disk),
+        }
+    }
+
+    fn outlives_absence(&self, last_read: &LastRead) -> bool {
+        match self.standing {
+            Standing::Added => true,
+            Standing::FirstRun | Standing::Stored => {
+                !last_read.absence_means_removed(&self.account.workspace_key)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct KeptLogins {
+    pub logins: Vec<KeptLogin>,
+    pub active: Option<String>,
+}
+
+impl KeptLogins {
+    fn get(&self, workspace_key: &str) -> Option<&KeptLogin> {
+        self.logins
+            .iter()
+            .find(|login| login.account.workspace_key == workspace_key)
+    }
+
+    fn written(&self, stored_active: Option<&str>) -> Accounts {
+        let active = [self.active.as_deref(), stored_active]
+            .into_iter()
+            .flatten()
+            .find(|key| self.get(key).is_some())
+            .map(str::to_string);
+
+        Accounts {
+            accounts: self
+                .logins
+                .iter()
+                .map(|login| login.account.clone())
+                .collect(),
+            active,
+        }
+    }
+
+    fn merged_onto(&self, last_read: &LastRead, on_disk: Accounts) -> KeptLogins {
+        let absent = self
+            .logins
+            .iter()
+            .filter(|ours| on_disk.get(&ours.account.workspace_key).is_none())
+            .filter(|ours| ours.outlives_absence(last_read))
+            .cloned()
+            .collect::<Vec<_>>();
+        let logins = on_disk
+            .accounts
+            .into_iter()
+            .filter_map(|theirs| {
+                let key = &theirs.workspace_key;
+
+                match (self.get(key), last_read.accounts().get(key)) {
+                    (Some(ours), _) => Some(ours.merged_onto(last_read, theirs)),
+                    (None, Some(_)) => None,
+                    (None, None) => Some(KeptLogin::stored(theirs)),
+                }
+            })
+            .chain(absent)
+            .collect();
+
+        KeptLogins {
+            logins,
+            active: self.active.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FileId {
+    Upgraded,
+    Started(String),
+}
+
+impl FileId {
+    fn start() -> Result<Self, String> {
+        crate::oauth::random_token(FILE_ID_BYTES)
+            .map(FileId::Started)
+            .map_err(|error| error.to_string())
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct ReadAccounts {
+    id: Option<FileId>,
+    accounts: Accounts,
+}
+
+impl ReadAccounts {
+    fn became(&self, on_disk: &ReadAccounts) -> bool {
+        match (&self.id, &on_disk.id) {
+            (None, None | Some(FileId::Upgraded)) => true,
+            (Some(ours), Some(theirs)) => ours == theirs,
+            (None, Some(FileId::Started(_))) | (Some(_), None) => false,
+        }
+    }
+}
+
+enum LastRead {
+    ThisFile(Accounts),
+    AnotherFile(Accounts),
+}
+
+impl LastRead {
+    fn beside(before: Option<ReadAccounts>, on_disk: &ReadAccounts) -> Self {
+        match before {
+            Some(before) if before.became(on_disk) => LastRead::ThisFile(before.accounts),
+            before => LastRead::AnotherFile(before.unwrap_or_default().accounts),
+        }
+    }
+
+    fn accounts(&self) -> &Accounts {
+        match self {
+            LastRead::ThisFile(accounts) | LastRead::AnotherFile(accounts) => accounts,
+        }
+    }
+
+    fn has_credential_of(&self, on_disk: &Account) -> bool {
+        self.accounts()
+            .get(&on_disk.workspace_key)
+            .is_some_and(|read| read.credential == on_disk.credential)
+    }
+
+    fn absence_means_removed(&self, workspace_key: &str) -> bool {
+        match self {
+            LastRead::ThisFile(accounts) => accounts.get(workspace_key).is_some(),
+            LastRead::AnotherFile(_) => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedAccounts {
     version: u32,
+    #[serde(default)]
+    id: Option<FileId>,
     #[serde(default)]
     active: Option<String>,
     accounts: Vec<Account>,
@@ -75,31 +249,280 @@ impl StateDir {
     }
 }
 
-pub fn load_accounts(dir: &StateDir) -> Accounts {
-    let Ok(raw) = std::fs::read_to_string(dir.accounts()) else {
-        return Accounts::default();
-    };
+#[derive(Deserialize)]
+struct AccountsVersion {
+    version: u32,
+}
 
-    match serde_json::from_str::<PersistedAccounts>(&raw) {
-        Ok(store) if store.version == ACCOUNTS_VERSION => Accounts {
-            accounts: store.accounts,
-            active: store.active,
-        },
-        _ => Accounts::default(),
+enum AccountsNotUnderstood {
+    Newer,
+    Broken,
+}
+
+impl ReadAccounts {
+    fn parse(text: &str) -> Result<Self, AccountsNotUnderstood> {
+        if serde_json::from_str::<AccountsVersion>(text)
+            .is_ok_and(|AccountsVersion { version }| version > ACCOUNTS_VERSION)
+        {
+            return Err(AccountsNotUnderstood::Newer);
+        }
+
+        match serde_json::from_str::<PersistedAccounts>(text) {
+            Ok(store) if store.version == ACCOUNTS_VERSION => Ok(ReadAccounts {
+                id: store.id,
+                accounts: Accounts {
+                    accounts: store.accounts,
+                    active: store.active,
+                },
+            }),
+            Ok(_) | Err(_) => Err(AccountsNotUnderstood::Broken),
+        }
     }
 }
 
-pub fn save_accounts(dir: &StateDir, accounts: &[Account], active: Option<&str>) {
-    let path = dir.accounts();
-    let store = PersistedAccounts {
-        version: ACCOUNTS_VERSION,
-        active: active.map(str::to_string),
-        accounts: accounts.to_vec(),
-    };
+impl Accounts {
+    fn to_text(&self, id: FileId) -> Result<String, String> {
+        serde_json::to_string(&PersistedAccounts {
+            version: ACCOUNTS_VERSION,
+            id: Some(id),
+            active: self.active.clone(),
+            accounts: self.accounts.clone(),
+        })
+        .map_err(|_| "the logins can't be written as JSON".into())
+    }
 
-    if let Ok(json) = serde_json::to_string(&store) {
-        let _ = write_atomic(&path, &json);
-        restrict_permissions(&path);
+    fn get(&self, workspace_key: &str) -> Option<&Account> {
+        self.accounts
+            .iter()
+            .find(|account| account.workspace_key == workspace_key)
+    }
+}
+
+pub struct AccountsFile(WatchedFile);
+
+pub struct OpenedAccounts {
+    pub file: AccountsFile,
+    pub accounts: Accounts,
+    pub complaint: Option<String>,
+}
+
+#[must_use]
+#[derive(Debug)]
+pub struct SavedAccounts {
+    pub accounts: Vec<Account>,
+    pub complaint: Option<String>,
+}
+
+enum AccountsUnusable {
+    LeftAlone(String),
+    Broken(&'static str),
+}
+
+impl AccountsFile {
+    pub fn open(dir: &StateDir) -> OpenedAccounts {
+        let mut file = Self(WatchedFile::new(dir.accounts(), Access::Private));
+        let (accounts, complaint) = match file.read_anew() {
+            Ok(accounts) => (accounts, None),
+            Err(AccountsUnusable::LeftAlone(complaint)) => (Accounts::default(), Some(complaint)),
+            Err(AccountsUnusable::Broken(broken)) => match file.0.lock() {
+                Ok(locked) => file.recover(&locked),
+                Err(error) => {
+                    let complaint = file.cannot_set_aside(broken, error);
+
+                    (Accounts::default(), Some(complaint))
+                }
+            },
+        };
+
+        OpenedAccounts {
+            file,
+            accounts,
+            complaint,
+        }
+    }
+
+    pub fn save(&mut self, ours: &KeptLogins) -> Result<SavedAccounts, String> {
+        let locked = self.0.lock()?;
+
+        self.save_locked(ours, &locked)
+    }
+
+    fn save_locked(&mut self, ours: &KeptLogins, locked: &Locked) -> Result<SavedAccounts, String> {
+        let before = self.last_understood();
+        let active = before
+            .as_ref()
+            .and_then(|before| before.accounts.active.as_deref());
+        let saving = ours.written(active);
+        let text = saving.to_text(self.id_to_write(before.as_ref())?)?;
+
+        let found = match self.0.write(text, locked) {
+            Ok(()) => {
+                return Ok(SavedAccounts {
+                    accounts: saving.accounts,
+                    complaint: None,
+                })
+            }
+            Err(NotWritten::Failed(error)) => return Err(error),
+            Err(NotWritten::ChangedOutside(text)) => Ok(text),
+            Err(NotWritten::Unreadable(error)) => Err(error),
+        };
+        let last_saved = self.0.understood().map(str::to_string);
+
+        match self.understand(found) {
+            Ok(on_disk) => {
+                let last_read = LastRead::beside(before, &on_disk);
+
+                self.save_locked(&ours.merged_onto(&last_read, on_disk.accounts), locked)
+                    .inspect_err(|_| self.0.understand(last_saved))
+            }
+            Err(AccountsUnusable::LeftAlone(complaint)) => Err(complaint),
+            Err(AccountsUnusable::Broken(broken)) => {
+                let complaint = self.set_aside(broken, locked)?;
+
+                match self.save_locked(ours, locked) {
+                    Ok(saved) => Ok(SavedAccounts {
+                        complaint: Some(complaint),
+                        ..saved
+                    }),
+                    Err(error) => Err(format!("{error}\n\n{complaint}")),
+                }
+            }
+        }
+    }
+
+    fn id_to_write(&self, before: Option<&ReadAccounts>) -> Result<FileId, String> {
+        match self.0.read() {
+            Ok(None) => FileId::start(),
+            Ok(Some(_)) | Err(_) => Ok(before
+                .and_then(|before| before.id.clone())
+                .unwrap_or(FileId::Upgraded)),
+        }
+    }
+
+    pub fn changed_elsewhere(&self, workspace_key: &str) -> Option<Account> {
+        let text = self.0.read().ok()??;
+        let on_disk = ReadAccounts::parse(&text).ok()?;
+        let last_read = LastRead::beside(self.last_understood(), &on_disk);
+
+        on_disk
+            .accounts
+            .get(workspace_key)
+            .filter(|stored| !last_read.has_credential_of(stored))
+            .cloned()
+    }
+
+    pub fn forget_if_removed(&self, dir: &StateDir, namespace: &str) -> Result<(), String> {
+        if !self.is_removed(namespace)? {
+            return Ok(());
+        }
+
+        let _locked = self.0.lock()?;
+
+        if self.is_removed(namespace)? {
+            forget_workspace(dir, namespace);
+        }
+
+        Ok(())
+    }
+
+    fn is_removed(&self, namespace: &str) -> Result<bool, String> {
+        let shown = self.0.path().display();
+        let Some(text) = self
+            .0
+            .read()
+            .map_err(|error| format!("{shown} can't be read: {error}"))?
+        else {
+            return Ok(false);
+        };
+
+        match ReadAccounts::parse(&text) {
+            Ok(on_disk) => Ok(match LastRead::beside(self.last_understood(), &on_disk) {
+                LastRead::ThisFile(_) => on_disk
+                    .accounts
+                    .accounts
+                    .iter()
+                    .all(|account| account.namespace() != namespace),
+                LastRead::AnotherFile(_) => false,
+            }),
+            Err(AccountsNotUnderstood::Newer | AccountsNotUnderstood::Broken) => {
+                Err(format!("{shown} can't be understood"))
+            }
+        }
+    }
+
+    fn last_understood(&self) -> Option<ReadAccounts> {
+        self.0
+            .understood()
+            .and_then(|text| ReadAccounts::parse(text).ok())
+    }
+
+    fn read_anew(&mut self) -> Result<Accounts, AccountsUnusable> {
+        match self.0.read().transpose() {
+            None => Ok(Accounts::default()),
+            Some(found) => self.understand(found).map(|read| read.accounts),
+        }
+    }
+
+    fn recover(&mut self, locked: &Locked) -> (Accounts, Option<String>) {
+        match self.read_anew() {
+            Ok(accounts) => (accounts, None),
+            Err(AccountsUnusable::LeftAlone(complaint)) => (Accounts::default(), Some(complaint)),
+            Err(AccountsUnusable::Broken(broken)) => {
+                let (Ok(complaint) | Err(complaint)) = self.set_aside(broken, locked);
+
+                (Accounts::default(), Some(complaint))
+            }
+        }
+    }
+
+    fn understand(
+        &mut self,
+        found: std::io::Result<String>,
+    ) -> Result<ReadAccounts, AccountsUnusable> {
+        let shown = self.0.path().display();
+
+        match found {
+            Ok(text) => match ReadAccounts::parse(&text) {
+                Ok(read) => {
+                    self.0.understand(Some(text));
+
+                    Ok(read)
+                }
+                Err(AccountsNotUnderstood::Newer) => Err(AccountsUnusable::LeftAlone(format!(
+                    "{shown} is from a newer version of the app, so it is left as it is"
+                ))),
+                Err(AccountsNotUnderstood::Broken) => {
+                    Err(AccountsUnusable::Broken("isn't a valid accounts file"))
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                Err(AccountsUnusable::Broken("isn't text"))
+            }
+            Err(error) => Err(AccountsUnusable::LeftAlone(format!(
+                "{shown} can't be read: {error}"
+            ))),
+        }
+    }
+
+    fn set_aside(&mut self, broken: &str, _locked: &Locked) -> Result<String, String> {
+        let kept = set_aside(self.0.path(), |from, to| {
+            make_private(from)?;
+            std::fs::rename(from, to)
+        })
+        .map_err(|error| self.cannot_set_aside(broken, error.to_string()))?;
+
+        Ok(format!(
+            "{} {broken}. It is kept at {} and may contain logins. You can delete it once you have recovered them",
+            self.0.path().display(),
+            kept.display()
+        ))
+    }
+
+    fn cannot_set_aside(&self, broken: &str, error: String) -> String {
+        format!(
+            "{} {broken} and can't be set aside: {error}",
+            self.0.path().display()
+        )
     }
 }
 
@@ -119,13 +542,16 @@ pub fn forget_workspace(dir: &StateDir, namespace: &str) {
 }
 
 #[cfg(unix)]
-fn restrict_permissions(path: &Path) {
+fn make_private(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(PRIVATE_MODE))
 }
 
 #[cfg(not(unix))]
-fn restrict_permissions(_path: &Path) {}
+fn make_private(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
 
 fn namespace(workspace_key: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -202,7 +628,13 @@ pub fn load_feeds(dir: &StateDir, namespace: &str) -> Option<PersistedCache> {
     (cache.version == FEEDS_VERSION).then_some(cache)
 }
 
-fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
+#[derive(Clone, Copy)]
+enum Access {
+    Private,
+    AsFound,
+}
+
+fn write_atomic(path: &Path, contents: &str, access: Access) -> Result<(), String> {
     let explain = |error: std::io::Error| format!("{}: {error}", path.display());
     let target = link_target(path).map_err(explain)?;
 
@@ -211,12 +643,47 @@ fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
     }
 
     let tmp = target.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&tmp, contents).map_err(explain)?;
 
-    std::fs::rename(&tmp, &target).map_err(|error| {
-        let _ = std::fs::remove_file(&tmp);
-        explain(error)
-    })
+    write_private(&tmp, contents)
+        .and_then(|()| match access {
+            Access::Private => Ok(()),
+            Access::AsFound => copy_permissions(&target, &tmp),
+        })
+        .and_then(|()| std::fs::rename(&tmp, &target))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&tmp);
+            explain(error)
+        })
+}
+
+fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        Ok(()) | Err(_) => {}
+    }
+
+    private_options()
+        .create_new(true)
+        .open(path)?
+        .write_all(contents.as_bytes())
+}
+
+fn private_options() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, PRIVATE_MODE);
+
+    options
+}
+
+fn copy_permissions(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::metadata(from) {
+        Ok(found) => std::fs::set_permissions(to, found.permissions()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn link_target(path: &Path) -> std::io::Result<PathBuf> {
@@ -233,7 +700,7 @@ fn link_target(path: &Path) -> std::io::Result<PathBuf> {
 
 pub fn save_feeds(dir: &StateDir, namespace: &str, cache: &PersistedCache) {
     if let Ok(json) = serde_json::to_string(cache) {
-        let _ = write_atomic(&dir.feeds(namespace), &json);
+        let _ = write_atomic(&dir.feeds(namespace), &json, Access::Private);
     }
 
     prune_orphan_namespaces(dir, namespace);
@@ -279,7 +746,7 @@ pub fn load_recent(dir: &StateDir, namespace: &str) -> Vec<IssueSummary> {
 
 pub fn save_recent(dir: &StateDir, namespace: &str, issues: &[IssueSummary]) {
     if let Ok(json) = serde_json::to_string(issues) {
-        let _ = write_atomic(&dir.recent(namespace), &json);
+        let _ = write_atomic(&dir.recent(namespace), &json, Access::Private);
     }
 }
 
@@ -287,7 +754,7 @@ pub struct SetupFile(WatchedFile);
 
 impl SetupFile {
     pub fn open(dir: &StateDir, namespace: &str) -> (Self, Result<Setup, String>) {
-        let mut file = Self(WatchedFile::new(dir.setup(namespace)));
+        let mut file = Self(WatchedFile::new(dir.setup(namespace), Access::AsFound));
         let setup = file.reload();
 
         (file, setup)
@@ -311,8 +778,9 @@ impl SetupFile {
 
     pub fn save(&mut self, setup: &Setup) -> Result<(), String> {
         let text = setup.written_over(self.0.understood().unwrap_or_default())?;
+        let locked = self.0.lock()?;
 
-        self.0.write(text).map_err(|error| match error {
+        self.0.write(text, &locked).map_err(|error| match error {
             NotWritten::ChangedOutside(_) => {
                 "Your panel setup file was changed outside the app, so this wasn't saved. Te reloads it"
                     .into()
@@ -322,6 +790,13 @@ impl SetupFile {
             }
             NotWritten::Failed(error) => error,
         })
+    }
+
+    pub fn put_back_if_gone(&mut self, setup: &Setup) -> Result<(), String> {
+        match (self.0.understood(), self.0.read()) {
+            (Some(_), Ok(None)) => self.save(setup),
+            (None, _) | (Some(_), Ok(Some(_)) | Err(_)) => Ok(()),
+        }
     }
 }
 
@@ -363,7 +838,7 @@ struct Unrecoverable {
 
 impl MemoryFile {
     pub fn open(dir: &StateDir, namespace: &str) -> OpenedMemory {
-        let mut file = Self(WatchedFile::new(dir.memory(namespace)));
+        let mut file = Self(WatchedFile::new(dir.memory(namespace), Access::Private));
         let recovered = match file.0.read() {
             Ok(None) => Ok(Recovered::default()),
             Ok(Some(text)) => file.understand(text),
@@ -384,11 +859,31 @@ impl MemoryFile {
         }
     }
 
+    pub fn start_over_if_gone(&mut self) -> bool {
+        let gone = matches!(self.0.read(), Ok(None));
+
+        if gone {
+            self.0.understand(None);
+        }
+
+        gone
+    }
+
     pub fn save(&mut self, memory: &Memory) -> Result<SavedMemory, MemoryNotSaved> {
+        let locked = self.0.lock().map_err(MemoryNotSaved::Failed)?;
+
+        self.save_locked(memory, &locked)
+    }
+
+    fn save_locked(
+        &mut self,
+        memory: &Memory,
+        locked: &Locked,
+    ) -> Result<SavedMemory, MemoryNotSaved> {
         let text = memory.to_text().map_err(MemoryNotSaved::Failed)?;
         let last_saved = self.0.understood().map(str::to_string);
 
-        let recovered = match self.0.write(text) {
+        let recovered = match self.0.write(text, locked) {
             Ok(()) => return Ok(SavedMemory::default()),
             Err(NotWritten::Failed(error)) => return Err(MemoryNotSaved::Failed(error)),
             Err(NotWritten::ChangedOutside(text)) => {
@@ -413,7 +908,7 @@ impl MemoryFile {
             complaint,
         } = recovered.map_err(|blocked| MemoryNotSaved::Blocked(blocked.complaint))?;
         let saved = self
-            .save(merged.as_ref().unwrap_or(memory))
+            .save_locked(merged.as_ref().unwrap_or(memory), locked)
             .inspect_err(|_| self.0.understand(last_saved))?;
 
         Ok(SavedMemory {
@@ -614,7 +1109,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("feeds.json");
 
-        write_atomic(&path, "{\"ok\":true}")?;
+        write_atomic(&path, "{\"ok\":true}", Access::Private)?;
 
         assert_eq!(std::fs::read_to_string(&path)?, "{\"ok\":true}");
 
@@ -630,24 +1125,777 @@ mod tests {
         Ok(())
     }
 
+    fn login(key: &str, secret: &str) -> Account {
+        Account {
+            workspace_key: key.into(),
+            org_name: key.into(),
+            credential: Credential::PersonalKey(secret.into()),
+        }
+    }
+
+    fn logins<const N: usize>(accounts: [(&str, &str); N], active: Option<&str>) -> KeptLogins {
+        KeptLogins {
+            logins: accounts.map(|(key, secret)| added(key, secret)).to_vec(),
+            active: active.map(str::to_string),
+        }
+    }
+
+    fn added(key: &str, secret: &str) -> KeptLogin {
+        KeptLogin {
+            account: login(key, secret),
+            standing: Standing::Added,
+        }
+    }
+
+    struct RunningCopy {
+        file: AccountsFile,
+        logins: KeptLogins,
+    }
+
+    impl RunningCopy {
+        fn start(state: &StateDir) -> Self {
+            Self::opened(AccountsFile::open(state))
+        }
+
+        fn opened(OpenedAccounts { file, accounts, .. }: OpenedAccounts) -> Self {
+            let logins = KeptLogins {
+                logins: accounts
+                    .accounts
+                    .into_iter()
+                    .map(KeptLogin::stored)
+                    .collect(),
+                active: accounts.active,
+            };
+
+            Self { file, logins }
+        }
+
+        fn add(&mut self, key: &str, secret: &str) {
+            self.forget(key);
+            self.logins.logins.push(added(key, secret));
+        }
+
+        fn refresh(&mut self, key: &str, secret: &str) {
+            for login in &mut self.logins.logins {
+                if login.account.workspace_key == key {
+                    login.account.credential = Credential::PersonalKey(secret.into());
+                }
+            }
+        }
+
+        fn forget(&mut self, key: &str) {
+            self.logins
+                .logins
+                .retain(|login| login.account.workspace_key != key);
+        }
+
+        fn save(&mut self) -> std::result::Result<Option<String>, String> {
+            let saved = self.file.save(&self.logins)?;
+            self.logins.logins = saved.accounts.into_iter().map(KeptLogin::stored).collect();
+
+            Ok(saved.complaint)
+        }
+
+        fn accounts(&self) -> Accounts {
+            self.logins.written(None)
+        }
+    }
+
+    fn files(dir: &Path) -> TestResult<Vec<String>> {
+        let mut found = std::fs::read_dir(dir)?
+            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        found.sort();
+
+        Ok(found)
+    }
+
+    fn sorted(accounts: &Accounts) -> Vec<(String, String)> {
+        let mut found: Vec<_> = accounts
+            .accounts
+            .iter()
+            .map(|account| (account.workspace_key.clone(), account.credential.secret()))
+            .collect();
+        found.sort();
+
+        found
+    }
+
+    fn pairs<const N: usize>(expected: [(&str, &str); N]) -> Vec<(String, String)> {
+        expected
+            .map(|(key, secret)| (key.to_string(), secret.to_string()))
+            .to_vec()
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> TestResult<u32> {
+        use std::os::unix::fs::PermissionsExt;
+
+        Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
+    }
+
+    #[cfg(unix)]
+    fn allow(path: &Path, mode: u32) -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+
+        Ok(std::fs::set_permissions(
+            path,
+            std::fs::Permissions::from_mode(mode),
+        )?)
+    }
+
     #[test]
-    fn accounts_round_trip_through_a_state_dir() -> TestResult {
+    fn accounts_round_trip_and_keep_the_stored_active_workspace_while_it_is_listed() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let mut copy = RunningCopy::start(&state);
+        assert!(copy.accounts().accounts.is_empty());
+
+        copy.logins = logins([("acme", "k"), ("globex", "g")], Some("acme"));
+        copy.save()?;
+        copy.logins.active = None;
+        copy.save()?;
+
+        let opened = AccountsFile::open(&state);
+        assert_eq!(opened.accounts.accounts, copy.accounts().accounts);
+        assert_eq!(opened.accounts.active.as_deref(), Some("acme"));
+        assert_eq!(opened.complaint, None);
+
+        copy.forget("acme");
+        copy.save()?;
+        assert_eq!(AccountsFile::open(&state).accounts.active, None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn two_copies_adding_forgetting_and_refreshing_agree_in_either_order() -> TestResult {
+        for forgetter_first in [true, false] {
+            let dir = tempfile::tempdir()?;
+            let state = StateDir::at(dir.path().into());
+            let mut seed = RunningCopy::start(&state);
+            seed.logins = logins([("a", "a1"), ("b", "b1"), ("c", "c1")], Some("a"));
+            seed.save()?;
+
+            let mut one = RunningCopy::start(&state);
+            let mut two = RunningCopy::start(&state);
+            one.forget("b");
+            one.add("from-one", "1");
+            two.refresh("c", "c2");
+            two.add("from-two", "2");
+
+            let (first, second) = if forgetter_first {
+                (&mut one, &mut two)
+            } else {
+                (&mut two, &mut one)
+            };
+            first.save()?;
+            second.save()?;
+            first.save()?;
+
+            let expected = pairs([
+                ("a", "a1"),
+                ("c", "c2"),
+                ("from-one", "1"),
+                ("from-two", "2"),
+            ]);
+            assert_eq!(sorted(&AccountsFile::open(&state).accounts), expected);
+            assert_eq!(sorted(&one.accounts()), expected, "{forgetter_first}");
+            assert_eq!(sorted(&two.accounts()), expected, "{forgetter_first}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_login_added_here_wins_over_one_changed_or_forgotten_elsewhere() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let mut seed = RunningCopy::start(&state);
+        seed.logins = logins([("a", "a1"), ("b", "b1"), ("c", "c1")], Some("a"));
+        seed.save()?;
+
+        let mut one = RunningCopy::start(&state);
+        let mut two = RunningCopy::start(&state);
+        two.add("a", "theirs");
+        two.forget("b");
+        two.add("c", "theirs");
+        two.logins.active = Some("c".into());
+        two.save()?;
+        one.add("a", "ours");
+        one.add("b", "ours");
+        one.forget("c");
+        one.logins.active = None;
+        one.save()?;
+
+        let stored = AccountsFile::open(&state).accounts;
+        assert_eq!(sorted(&stored), pairs([("a", "ours"), ("b", "ours")]));
+        assert_eq!(stored.active, None, "the stored one is no longer listed");
+
+        Ok(())
+    }
+
+    #[test]
+    fn only_adding_again_brings_back_a_login_removed_elsewhere() -> TestResult {
+        for refreshed_first in [true, false] {
+            let dir = tempfile::tempdir()?;
+            let state = StateDir::at(dir.path().into());
+            let mut seed = RunningCopy::start(&state);
+            seed.logins = logins([("a", "a1"), ("b", "b1")], Some("a"));
+            seed.save()?;
+
+            let mut remover = RunningCopy::start(&state);
+            let mut refresher = RunningCopy::start(&state);
+            remover.forget("a");
+            refresher.refresh("a", "a2");
+
+            if refreshed_first {
+                refresher.save()?;
+                remover.save()?;
+            } else {
+                remover.save()?;
+            }
+            refresher.save()?;
+            remover.save()?;
+
+            for copy in [&remover, &refresher] {
+                assert_eq!(sorted(&copy.accounts()), pairs([("b", "b1")]));
+            }
+
+            refresher.add("a", "a3");
+            refresher.save()?;
+            remover.save()?;
+
+            let expected = pairs([("a", "a3"), ("b", "b1")]);
+            assert_eq!(sorted(&AccountsFile::open(&state).accounts), expected);
+            assert_eq!(sorted(&remover.accounts()), expected, "{refreshed_first}");
+        }
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adding_again_is_still_meant_after_a_write_that_failed() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let mut one = RunningCopy::start(&state);
+        one.add("a", "a1");
+        one.save()?;
+        let mut two = RunningCopy::start(&state);
+        two.forget("a");
+        two.save()?;
+
+        one.add("a", "a1");
+        allow(dir.path(), 0o500)?;
+        let refused = one.save();
+        allow(dir.path(), 0o700)?;
+        assert!(refused.is_err());
+        one.save()?;
+        assert_eq!(
+            sorted(&AccountsFile::open(&state).accounts),
+            pairs([("a", "a1")])
+        );
+
+        two.save()?;
+        two.forget("a");
+        two.save()?;
+        one.save()?;
+        assert!(AccountsFile::open(&state).accounts.accounts.is_empty());
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stored_login_wins_over_a_first_run_key() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let mut seed = RunningCopy::start(&state);
+        seed.add("a", "stored");
+        seed.save()?;
+        allow(&state.accounts(), 0o000)?;
+        let mut copy = RunningCopy::start(&state);
+        for key in ["a", "b"] {
+            copy.logins.logins.push(KeptLogin {
+                standing: Standing::FirstRun,
+                ..added(key, "environment")
+            });
+        }
+
+        assert!(copy.save().is_err());
+        allow(&state.accounts(), 0o600)?;
+        copy.save()?;
+
+        let expected = pairs([("a", "stored"), ("b", "environment")]);
+        assert_eq!(sorted(&AccountsFile::open(&state).accounts), expected);
+        assert_eq!(sorted(&copy.accounts()), expected);
+
+        Ok(())
+    }
+
+    #[test]
+    fn copies_saving_at_the_same_moment_keep_every_login() -> TestResult {
+        const EACH: usize = 50;
         let dir = tempfile::tempdir()?;
         let state = StateDir::at(dir.path().into());
 
-        assert!(load_accounts(&state).accounts.is_empty());
+        let failures = std::thread::scope(|scope| {
+            ["one", "two"]
+                .map(|who| {
+                    let state = &state;
+                    scope.spawn(move || {
+                        let mut copy = RunningCopy::start(state);
 
-        let stored = vec![Account {
-            workspace_key: "acme".into(),
-            org_name: "Acme".into(),
-            credential: Credential::PersonalKey("k".into()),
-        }];
-        save_accounts(&state, &stored, Some("acme"));
+                        (0..EACH)
+                            .filter_map(|index| {
+                                copy.add(&format!("{who}-{index}"), "made-up");
+                                copy.save().err()
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .map(|copy| copy.join().unwrap_or_else(|_| vec!["panicked".into()]))
+                .concat()
+        });
 
-        let loaded = load_accounts(&state);
+        assert_eq!(failures, Vec::<String>::new());
+        assert_eq!(AccountsFile::open(&state).accounts.accounts.len(), 2 * EACH);
 
-        assert_eq!(loaded.accounts, stored);
-        assert_eq!(loaded.active.as_deref(), Some("acme"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_save_waits_only_so_long_for_another_copy() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let mut copy = RunningCopy::start(&state);
+        copy.add("a", "made-up-secret");
+        let mut memory = writable(MemoryFile::open(&state, "ns"))?.0;
+        let (mut setup, _) = SetupFile::open(&state, "ns");
+
+        let held = copy.file.0.lock()?;
+        let refusals = [
+            copy.save().err(),
+            memory.save(&Memory::default()).err().map(said),
+            setup.save(&Setup::default()).err(),
+        ];
+        drop(held);
+
+        for refusal in refusals {
+            let refusal = refusal.ok_or("a refusal")?;
+            assert!(
+                refusal.contains("another running copy is still saving"),
+                "{refusal}"
+            );
+        }
+        copy.save()?;
+        let lock = dir.path().join("state.lock");
+        assert_eq!(std::fs::read(&lock)?, b"");
+        #[cfg(unix)]
+        assert_eq!(mode(&lock)?, 0o600);
+
+        Ok(())
+    }
+
+    #[test]
+    fn files_go_only_when_the_stored_logins_say_the_workspace_was_removed() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let mut copy = RunningCopy::start(&state);
+        let namespace = login("a", "a1").namespace();
+        let recent = state.recent(&namespace);
+        save_recent(&state, &namespace, &[]);
+
+        copy.file.forget_if_removed(&state, &namespace)?;
+        assert!(recent.exists(), "no accounts file says nothing");
+
+        copy.add("a", "a1");
+        copy.save()?;
+        copy.file.forget_if_removed(&state, &namespace)?;
+        assert!(recent.exists());
+
+        std::fs::write(state.accounts(), "made-up-secret")?;
+        let refused = copy.file.forget_if_removed(&state, &namespace);
+        assert!(refused.is_err_and(|error| !error.contains("made-up-secret")));
+        assert!(recent.exists());
+
+        copy.save()?;
+        copy.forget("a");
+        copy.save()?;
+        copy.file.forget_if_removed(&state, &namespace)?;
+        assert!(!recent.exists());
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_refresh_never_replaces_a_login_added_again_elsewhere() -> TestResult {
+        for removed_first in [true, false] {
+            let dir = tempfile::tempdir()?;
+            let state = StateDir::at(dir.path().into());
+            let mut seed = RunningCopy::start(&state);
+            seed.logins = logins([("a", "old")], Some("a"));
+            seed.save()?;
+            let mut one = RunningCopy::start(&state);
+            let mut two = RunningCopy::start(&state);
+
+            if removed_first {
+                one.forget("a");
+                one.save()?;
+            }
+            one.add("a", "explicit");
+            one.save()?;
+            two.refresh("a", "refreshed-old");
+            two.save()?;
+            one.save()?;
+
+            for copy in [&one, &two] {
+                assert_eq!(sorted(&copy.accounts()), pairs([("a", "explicit")]));
+            }
+            assert_eq!(
+                sorted(&AccountsFile::open(&state).accounts),
+                pairs([("a", "explicit")])
+            );
+        }
+
+        Ok(())
+    }
+
+    fn id_on_disk(state: &StateDir) -> TestResult<Option<FileId>> {
+        ReadAccounts::parse(&std::fs::read_to_string(state.accounts())?)
+            .map(|read| read.id)
+            .map_err(|_| "the accounts file isn't understood".into())
+    }
+
+    #[test]
+    fn logins_missing_from_a_file_started_again_are_kept() -> TestResult {
+        for deleted in [true, false] {
+            let dir = tempfile::tempdir()?;
+            let state = StateDir::at(dir.path().into());
+            let mut one = RunningCopy::start(&state);
+            one.add("a", "a1");
+            one.save()?;
+            let mut two = RunningCopy::start(&state);
+            two.add("b", "b1");
+            two.save()?;
+            let first_id = id_on_disk(&state)?;
+            let namespace = login("b", "b1").namespace();
+            save_recent(&state, &namespace, &[]);
+
+            if deleted {
+                std::fs::remove_file(state.accounts())?;
+            } else {
+                std::fs::write(state.accounts(), "nope")?;
+            }
+            one.save()?;
+            assert_ne!(id_on_disk(&state)?, first_id);
+            assert_eq!(
+                sorted(&AccountsFile::open(&state).accounts),
+                pairs([("a", "a1")])
+            );
+
+            two.file.forget_if_removed(&state, &namespace)?;
+            assert!(state.recent(&namespace).exists());
+
+            two.refresh("a", "a2");
+            two.save()?;
+            one.save()?;
+            let expected = pairs([("a", "a2"), ("b", "b1")]);
+            assert_eq!(sorted(&one.accounts()), expected, "{deleted}");
+            assert_eq!(sorted(&two.accounts()), expected, "{deleted}");
+
+            one.forget("b");
+            one.save()?;
+            two.save()?;
+            assert_eq!(sorted(&two.accounts()), pairs([("a", "a2")]));
+        }
+
+        Ok(())
+    }
+
+    const WITHOUT_AN_ID: &str = r#"{"version":1,"active":"a","accounts":[
+        {"workspace_key":"a","org_name":"a","credential":{"PersonalKey":"a1"}},
+        {"workspace_key":"b","org_name":"b","credential":{"PersonalKey":"b1"}}]}"#;
+
+    #[test]
+    fn copies_upgrading_a_file_without_an_id_still_agree_on_removals() -> TestResult {
+        for remover_first in [true, false] {
+            let dir = tempfile::tempdir()?;
+            let state = StateDir::at(dir.path().into());
+            std::fs::write(state.accounts(), WITHOUT_AN_ID)?;
+            let mut one = RunningCopy::start(&state);
+            let mut two = RunningCopy::start(&state);
+            assert_eq!(
+                sorted(&one.accounts()),
+                pairs([("a", "a1"), ("b", "b1")]),
+                "every login loads"
+            );
+            one.forget("a");
+            one.add("c", "c1");
+            two.refresh("b", "b2");
+            two.add("d", "d1");
+
+            let (first, second) = if remover_first {
+                (&mut one, &mut two)
+            } else {
+                (&mut two, &mut one)
+            };
+            first.save()?;
+            assert_eq!(id_on_disk(&state)?, Some(FileId::Upgraded));
+            second.save()?;
+            first.save()?;
+
+            let expected = pairs([("b", "b2"), ("c", "c1"), ("d", "d1")]);
+            assert_eq!(sorted(&one.accounts()), expected, "{remover_first}");
+            assert_eq!(sorted(&two.accounts()), expected, "{remover_first}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_lost_its_id_or_was_started_after_one_without_says_nothing_of_removals(
+    ) -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let without_logins = r#"{"version":1,"accounts":[]}"#;
+        std::fs::write(state.accounts(), WITHOUT_AN_ID)?;
+        let mut legacy = RunningCopy::start(&state);
+        let mut upgraded = RunningCopy::start(&state);
+        upgraded.save()?;
+
+        std::fs::write(state.accounts(), without_logins)?;
+        upgraded.save()?;
+        std::fs::remove_file(state.accounts())?;
+        RunningCopy::start(&state).save()?;
+        legacy.save()?;
+
+        let expected = pairs([("a", "a1"), ("b", "b1")]);
+        assert_eq!(sorted(&upgraded.accounts()), expected);
+        assert_eq!(sorted(&legacy.accounts()), expected);
+
+        std::fs::write(state.accounts(), without_logins)?;
+        legacy.save()?;
+        assert_eq!(sorted(&legacy.accounts()), expected);
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_refresh_survives_a_damaged_file_that_could_not_be_replaced_at_once() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let mut one = RunningCopy::start(&state);
+        one.add("a", "a1");
+        one.save()?;
+        let mut two = RunningCopy::start(&state);
+        let in_the_way = state
+            .accounts()
+            .with_extension(format!("tmp{}", std::process::id()));
+
+        one.refresh("a", "a2");
+        std::fs::write(state.accounts(), "nope")?;
+        std::fs::create_dir(&in_the_way)?;
+        let refused = one.save();
+        std::fs::remove_dir(&in_the_way)?;
+        assert!(refused.is_err());
+        assert!(!state.accounts().exists(), "it was set aside");
+        two.save()?;
+        one.save()?;
+
+        assert_eq!(
+            sorted(&AccountsFile::open(&state).accounts),
+            pairs([("a", "a2")])
+        );
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn logins_unreadable_at_startup_are_kept_once_they_can_be_read() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let mut seed = RunningCopy::start(&state);
+        seed.logins = logins([("old", "o")], Some("old"));
+        seed.save()?;
+
+        allow(&state.accounts(), 0o000)?;
+        let opened = AccountsFile::open(&state);
+        assert!(opened.complaint.is_some());
+        let mut copy = RunningCopy::opened(opened);
+        copy.add("new", "n");
+        assert!(copy.save().is_err());
+        allow(&state.accounts(), 0o600)?;
+        copy.save()?;
+
+        let expected = pairs([("new", "n"), ("old", "o")]);
+        assert_eq!(sorted(&AccountsFile::open(&state).accounts), expected);
+        assert_eq!(sorted(&copy.accounts()), expected);
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_merge_of_logins_that_cannot_be_written_is_merged_again_next_time() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let mut one = RunningCopy::start(&state);
+        one.add("a", "a1");
+        one.save()?;
+        let mut two = RunningCopy::start(&state);
+        two.add("b", "b1");
+        two.save()?;
+
+        one.add("c", "c1");
+        allow(dir.path(), 0o500)?;
+        let refused = one.save();
+        allow(dir.path(), 0o700)?;
+        assert!(refused.is_err());
+        one.save()?;
+
+        assert_eq!(
+            sorted(&AccountsFile::open(&state).accounts),
+            pairs([("a", "a1"), ("b", "b1"), ("c", "c1")])
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_broken_accounts_file_is_set_aside_without_quoting_it() -> TestResult {
+        let shapes = [
+            br#"{"version":1,"accounts":"made-up-secret"}"#.as_slice(),
+            b"made-up-secret",
+            b"made-up-secret\xff",
+        ];
+
+        for broken in shapes {
+            for broken_at_startup in [true, false] {
+                let dir = tempfile::tempdir()?;
+                let state = StateDir::at(dir.path().into());
+                let break_it = || std::fs::write(state.accounts(), broken);
+
+                let complaint = if broken_at_startup {
+                    break_it()?;
+                    AccountsFile::open(&state).complaint
+                } else {
+                    let mut copy = RunningCopy::start(&state);
+                    copy.add("ours", "o");
+                    copy.save()?;
+                    break_it()?;
+                    let complaint = copy.save()?;
+                    assert_eq!(
+                        sorted(&AccountsFile::open(&state).accounts),
+                        pairs([("ours", "o")])
+                    );
+                    complaint
+                }
+                .ok_or("no complaint")?;
+
+                let kept = dir.path().join("accounts.unreadable-1.json");
+                assert!(!complaint.contains("made-up-secret"), "{complaint}");
+                assert!(complaint.contains("may contain logins"), "{complaint}");
+                assert!(complaint.contains(&kept.display().to_string()));
+                assert_eq!(std::fs::read(&kept)?, broken);
+                #[cfg(unix)]
+                assert_eq!(mode(&kept)?, 0o600);
+                assert_eq!(AccountsFile::open(&state).complaint, None);
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_newer_accounts_file_is_left_untouched() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let newer = r#"{"version":99,"accounts":{"made-up":"shape"}}"#;
+        std::fs::write(state.accounts(), newer)?;
+
+        assert!(AccountsFile::open(&state).complaint.is_some());
+        assert!(RunningCopy::start(&state).save().is_err());
+        assert_eq!(std::fs::read_to_string(state.accounts())?, newer);
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn state_files_are_private_and_a_failed_write_leaves_no_temp_file() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let mut copy = RunningCopy::start(&state);
+        copy.save()?;
+        save_recent(&state, "ns", &[]);
+        save_feeds(
+            &state,
+            "ns",
+            &build_cache(&WorkspaceData::new(), Timestamp::from_epoch(0)),
+        );
+        writable(MemoryFile::open(&state, "ns"))?
+            .0
+            .save(&Memory::default())
+            .map_err(said)?;
+        SetupFile::open(&state, "ns").0.save(&Setup::default())?;
+
+        for path in [
+            state.accounts(),
+            state.recent("ns"),
+            state.feeds("ns"),
+            state.memory("ns"),
+            state.setup("ns"),
+        ] {
+            assert_eq!(mode(&path)?, 0o600, "{}", path.display());
+        }
+
+        let blocked = dir.path().join("blocked.json");
+        std::fs::create_dir(&blocked)?;
+        assert!(write_atomic(&blocked, "made-up-secret", Access::Private).is_err());
+        assert!(!std::fs::read_dir(dir.path())?
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().contains("tmp")));
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_leftover_temp_file_never_lends_its_mode_to_the_logins() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let leftover = state
+            .accounts()
+            .with_extension(format!("tmp{}", std::process::id()));
+        std::fs::write(&leftover, "old")?;
+        allow(&leftover, 0o644)?;
+
+        RunningCopy::start(&state).save()?;
+
+        assert_eq!(mode(&state.accounts())?, 0o600);
+        assert!(!leftover.exists());
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_setup_file_keeps_the_mode_its_owner_gave_it() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().join("state"));
+        std::fs::create_dir_all(dir.path().join("state"))?;
+        let target = dir.path().join("dotfiles.toml");
+        std::fs::write(&target, "[[panel]]\ntab = [{ show = \"inbox\" }]\n")?;
+        allow(&target, 0o664)?;
+        std::os::unix::fs::symlink(&target, state.setup("ns"))?;
+
+        SetupFile::open(&state, "ns").0.save(&Setup::default())?;
+
+        assert_eq!(mode(&target)?, 0o664);
+        assert!(std::fs::symlink_metadata(state.setup("ns"))?.is_symlink());
 
         Ok(())
     }
@@ -682,8 +1930,9 @@ mod tests {
 
         assert_eq!(SetupFile::open(&state, "ns").1?, Setup::default());
         assert_eq!(MemoryFile::open(&state, "ns").memory, Memory::default());
-        assert!(
-            std::fs::read_dir(dir.path())?.next().is_none(),
+        assert_eq!(
+            files(dir.path())?,
+            ["state.lock"],
             "forgetting a workspace leaves nothing of it behind"
         );
 
@@ -928,7 +2177,7 @@ mod tests {
             Err(MemoryNotSaved::Blocked(_))
         ));
         assert_eq!(std::fs::read_to_string(state.memory("ns"))?, newer);
-        assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+        assert_eq!(files(dir.path())?, ["memory-ns.json", "state.lock"]);
 
         Ok(())
     }

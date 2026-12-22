@@ -1,6 +1,6 @@
 use crate::api::{Credential, IssueSummary};
 use crate::store::{Account, PersistedCache};
-use crate::tui::accounts::AccountOrigin;
+use crate::tui::accounts::AddedBy;
 use crate::tui::panels::Setup;
 
 #[derive(Debug, Clone)]
@@ -24,7 +24,7 @@ pub enum RuntimeCommand {
     OpenAddedWorkspace(Box<Account>),
     AddAccount {
         credential: Credential,
-        origin: AccountOrigin,
+        by: AddedBy,
     },
     ForgetAccount {
         account: Box<Account>,
@@ -33,6 +33,11 @@ pub enum RuntimeCommand {
     RefreshToken {
         workspace_key: String,
     },
+    RecheckLogin {
+        workspace_key: String,
+        failed: Credential,
+    },
+    SaveAccounts,
     Reconnect,
     EditSetup,
     BeginLogin,
