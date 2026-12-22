@@ -1,7 +1,12 @@
+#[path = "support/home.rs"]
+mod home;
+mod support;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use home::{clock, open_home, settle_shown};
 use linear_tui::api::fixture::FixtureClient;
 use linear_tui::api::prelude::*;
-use linear_tui::api::{Credential, ImageUrl, TeamId, Timestamp};
+use linear_tui::api::{Credential, ImageUrl, TeamId};
 use linear_tui::api::{Label, LabelId, Rgb};
 use linear_tui::store::Account;
 use linear_tui::tui::app::{Activity, App};
@@ -13,6 +18,7 @@ use linear_tui::tui::message::{
 use linear_tui::tui::render::image::EncodeFailure;
 use linear_tui::tui::update::{apply, handle_key};
 use linear_tui::tui::{render_styled_to_string, render_to_string};
+use support::sign_in;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -101,15 +107,6 @@ fn expand_images(app: &mut App) {
     press_key(app, 't');
 }
 
-fn sign_in(app: &mut App) {
-    app.session.upsert_account(Account {
-        workspace_key: "ws".into(),
-        org_name: "Test".into(),
-        credential: Credential::PersonalKey("k".into()),
-    });
-    assert!(app.session.activate("ws"));
-}
-
 #[tokio::test]
 async fn reactions_overlay_shows_current_and_add_sections() -> TestResult {
     let client = FixtureClient::sample();
@@ -120,34 +117,20 @@ async fn reactions_overlay_shows_current_and_add_sections() -> TestResult {
     Ok(())
 }
 
-async fn home_app(client: &FixtureClient) -> TestResult<App> {
-    let mut app = App::new();
-    sign_in(&mut app);
-    app.now = Timestamp::from("2026-07-16T21:00:00Z");
-
-    let commands = linear_tui::tui::update::initial_commands(&mut app);
-    linear_tui::tui::run::settle(&mut app, client, commands.into()).await;
-    let shown = linear_tui::tui::update::show_current(&mut app);
-    linear_tui::tui::run::settle(&mut app, client, shown).await;
-
-    Ok(app)
-}
-
 async fn opened_detail_app(client: &FixtureClient) -> TestResult<App> {
-    let mut app = home_app(client).await?;
+    let mut app = open_home(client).await;
     press_key(&mut app, '\n');
 
     Ok(app)
 }
 
 async fn app_after(client: &FixtureClient, keys: &str) -> TestResult<App> {
-    let mut app = home_app(client).await?;
+    let mut app = open_home(client).await;
 
     for c in keys.chars() {
         let pressed = handle_key(&mut app, key_event(c));
         linear_tui::tui::run::settle(&mut app, client, pressed).await;
-        let commands = linear_tui::tui::update::show_current(&mut app);
-        linear_tui::tui::run::settle(&mut app, client, commands).await;
+        settle_shown(&mut app, client).await;
     }
 
     Ok(app)
@@ -156,7 +139,7 @@ async fn app_after(client: &FixtureClient, keys: &str) -> TestResult<App> {
 #[tokio::test]
 async fn assigned_to_me_view() -> TestResult {
     let client = FixtureClient::sample();
-    let mut app = home_app(&client).await?;
+    let mut app = open_home(&client).await;
     insta::assert_snapshot!(render_to_string(&mut app, 110, 16));
 
     Ok(())
@@ -165,7 +148,7 @@ async fn assigned_to_me_view() -> TestResult {
 #[tokio::test]
 async fn a_refreshing_session_still_shows_an_error_in_the_footer() -> TestResult {
     let client = FixtureClient::sample();
-    let mut app = home_app(&client).await?;
+    let mut app = open_home(&client).await;
     app.session.begin_refresh(app.now);
     app.ui.status = Some(linear_tui::tui::status::Status::Error(
         "linear returned http 500".into(),
@@ -398,7 +381,7 @@ async fn go_prefix_overlay() -> TestResult {
 #[tokio::test]
 async fn local_find_bar() -> TestResult {
     let client = FixtureClient::sample();
-    let mut app = home_app(&client).await?;
+    let mut app = open_home(&client).await;
 
     press_key(&mut app, '/');
     for c in "oven".chars() {
@@ -413,7 +396,7 @@ async fn local_find_bar() -> TestResult {
 #[tokio::test]
 async fn active_search_bar() -> TestResult {
     let client = FixtureClient::sample();
-    let mut app = home_app(&client).await?;
+    let mut app = open_home(&client).await;
 
     for key in ['/', 'i', 'n', ' ', 'p'] {
         press_key(&mut app, key);
@@ -450,7 +433,7 @@ async fn confirm_dialog() -> TestResult {
 #[tokio::test]
 async fn styled_assigned_view() -> TestResult {
     let client = FixtureClient::sample();
-    let mut app = home_app(&client).await?;
+    let mut app = open_home(&client).await;
     insta::assert_snapshot!(render_styled_to_string(&mut app, 110, 16));
 
     Ok(())
@@ -486,7 +469,7 @@ async fn styled_status_picker_overlay() -> TestResult {
 #[tokio::test]
 async fn styled_local_find_bar() -> TestResult {
     let client = FixtureClient::sample();
-    let mut app = home_app(&client).await?;
+    let mut app = open_home(&client).await;
     press_key(&mut app, '/');
     for c in "oven".chars() {
         press_key(&mut app, c);
@@ -944,7 +927,7 @@ fn press_key(app: &mut App, c: char) {
 
 fn several_accounts() -> App {
     let mut app = App::new();
-    app.now = Timestamp::from("2026-07-16T21:00:00Z");
+    app.now = clock();
     app.session.upsert_account(Account {
         workspace_key: "silph-co".into(),
         org_name: "Silph Co".into(),

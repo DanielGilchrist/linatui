@@ -1,4 +1,9 @@
+#[path = "support/items.rs"]
+mod items;
+mod support;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use items::{base_issue, base_notification as notification};
 use linear_tui::api::fixture::FixtureClient;
 use linear_tui::api::prelude::*;
 use linear_tui::api::{
@@ -29,6 +34,7 @@ use linear_tui::tui::render::Pane;
 use linear_tui::tui::render_to_string;
 use linear_tui::tui::status::Status;
 use linear_tui::tui::update::{apply as apply_all, handle_key as handle_key_all, tick};
+use support::sign_in;
 
 fn upload(path: &str) -> TestResult<ImageUrl> {
     ImageUrl::parse(&format!("https://uploads.linear.app/{path}"))
@@ -87,12 +93,7 @@ fn edit(app: &mut App, field: char) -> TestResult<Option<Effect>> {
 
 fn signed_in() -> App {
     let mut app = App::new();
-    app.session.upsert_account(Account {
-        workspace_key: "ws".into(),
-        org_name: "Test".into(),
-        credential: Credential::PersonalKey("k".into()),
-    });
-    assert!(app.session.activate("ws"));
+    sign_in(&mut app);
 
     app
 }
@@ -1205,6 +1206,15 @@ fn feed_results_land_only_in_their_own_key() -> TestResult {
     )?;
 
     assert!(app.workspace.issues_in(&app.here().show).is_empty());
+
+    let own = Source::parse("assignee:me type:started").map_err(|error| format!("{error:?}"))?;
+    let landed: Vec<&str> = app
+        .workspace
+        .issues_in(&own)
+        .iter()
+        .map(|issue| issue.identifier.as_str())
+        .collect();
+    assert_eq!(landed, ["ENG-1"]);
 
     Ok(())
 }
@@ -3399,7 +3409,7 @@ fn expansion_does_not_follow_a_url_into_another_issue() -> TestResult {
         "leaving the issue forgets the consent"
     );
 
-    enter(&mut app);
+    move_reading(&mut app, Direction::Prev);
     let reopened = effects(apply_all(
         &mut app,
         Message::DetailLoaded {
@@ -3408,6 +3418,14 @@ fn expansion_does_not_follow_a_url_into_another_issue() -> TestResult {
         },
     ))?;
 
+    assert_eq!(
+        app.open_detail().map(|detail| detail.identifier.as_str()),
+        Some("DAN2-7")
+    );
+    assert!(
+        !app.workspace.expanded_images().contains(&url),
+        "coming back does not restore the consent"
+    );
     assert!(
         !reopened
             .iter()
@@ -3693,24 +3711,39 @@ fn a_comment_result_for_another_issue_does_not_reload_the_open_detail() -> TestR
 }
 
 #[test]
-fn a_stale_detail_reply_settles_the_revalidating_cell() -> TestResult {
-    let mut app = detail_app();
+fn a_reply_for_an_issue_you_left_is_kept_for_your_return() -> TestResult {
+    let mut app = list_app_with_issues();
+    enter(&mut app);
+    app.workspace
+        .set_detail(sample_detail("i1", "DAN-1"), app.now);
     app.workspace.begin_detail();
-    handle_key(&mut app, press(KeyCode::Esc))?;
-    assert!(app.focus() == Focus::List);
-    assert!(app.workspace.detail().in_flight());
 
+    move_reading(&mut app, Direction::Next);
+    app.workspace.begin_detail();
+
+    let mut reply = sample_detail("i1", "DAN-1");
+    reply.description = Some("Revalidated".into());
     apply(
         &mut app,
         Message::DetailLoaded {
-            detail: Box::new(sample_detail("i1", "DAN2-7")),
+            detail: Box::new(reply),
             reveal: Reveal::Keep,
         },
     )?;
 
+    assert_eq!(selected(&app), Some("DAN-2"));
+    assert!(app.workspace.detail().value().is_none());
     assert!(
-        !app.workspace.detail().in_flight(),
-        "an in-flight cell must settle even when its reply no longer matches the focus"
+        app.workspace.detail().in_flight(),
+        "a reply for another issue leaves this one loading"
+    );
+
+    move_reading(&mut app, Direction::Prev);
+
+    assert_eq!(
+        app.open_detail()
+            .and_then(|detail| detail.description.as_deref()),
+        Some("Revalidated")
     );
 
     Ok(())
@@ -3974,21 +4007,11 @@ fn saved_view(id: &str, name: &str) -> linear_tui::api::SavedView {
 
 fn sample_issue(id: &str, identifier: &str) -> linear_tui::api::IssueSummary {
     linear_tui::api::IssueSummary {
-        id: IssueId::from_raw(id),
-        identifier: identifier.into(),
         title: Some("Title".into()),
-        state: linear_tui::api::WorkflowState {
-            name: "Todo".into(),
-            state_type: linear_tui::api::StateType::Unstarted,
-        },
-        priority: linear_tui::api::Priority::None,
-        assignee: None,
-        labels: vec![],
         url: format!("https://linear.app/dans-donuts/issue/{identifier}"),
         branch_name: format!("dan/{}", identifier.to_lowercase()),
         team_id: TeamId::from_raw("t_pizza"),
-        updated_at: linear_tui::api::Timestamp::default(),
-        parent: None,
+        ..base_issue(id, identifier)
     }
 }
 
@@ -4359,19 +4382,6 @@ fn session(name: &str) -> linear_tui::api::Session {
         },
         org_name: "Dan's Donuts".into(),
         org_url_key: "dans-donuts".into(),
-    }
-}
-
-fn notification(id: &str, created_at: i64) -> linear_tui::api::NotificationItem {
-    linear_tui::api::NotificationItem {
-        id: linear_tui::api::NotificationId::from_raw(id),
-        title: "Something happened".into(),
-        what: "commented".into(),
-        issue: None,
-        comment_id: None,
-        created_at: Timestamp::from_epoch(created_at),
-        is_read: false,
-        grouping_key: id.into(),
     }
 }
 

@@ -14,7 +14,10 @@ use crate::tui::render::{clear, theme, OverlayData, OverlayView};
 
 const LABEL_WIDTH: u16 = 9;
 const CELL_WIDTH: u16 = 5;
-const HINT: &str = "h/l move · j/k row · enter toggle · c custom · esc";
+
+fn hint() -> String {
+    REACTIONS.hint_bar(REACTIONS_HINTS)
+}
 
 fn area(reactions: &Reactions, frame_area: Rect) -> Rect {
     let current = reactions
@@ -26,7 +29,7 @@ fn area(reactions: &Reactions, frame_area: Rect) -> Rect {
 
     let cols = current.max(add).max(1) as u16;
     let content = LABEL_WIDTH + cols * CELL_WIDTH;
-    let width = content.max(HINT.chars().count() as u16) + 2;
+    let width = content.max(hint().chars().count() as u16) + 2;
     let section_rows = if current > 0 { 2 } else { 1 };
     let height = section_rows + 3;
 
@@ -59,7 +62,7 @@ fn render(reactions: &Reactions, frame: &mut Frame, area: Rect) {
     render_section(frame, add_row, "Add:", reactions, Section::Add);
 
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(HINT, theme::dim()))),
+        Paragraph::new(Line::from(Span::styled(hint(), theme::dim()))),
         hint_row,
     );
 }
@@ -117,7 +120,7 @@ impl OverlayView for Reactions {
     fn hints(&self, data: &OverlayData) -> String {
         let _ = data;
 
-        REACTIONS.hint_bar(REACTIONS_HINTS)
+        hint()
     }
 
     fn draw(&mut self, data: &OverlayData, frame: &mut Frame) -> Option<DrawnImage> {

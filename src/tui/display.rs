@@ -48,8 +48,6 @@ pub struct Group {
     pub indices: Vec<usize>,
 }
 
-/// Bucket issue indices into display groups (ordered) and sort within each group.
-/// The concatenation of every group's indices is the flat display order.
 pub fn arrange(issues: &[IssueSummary], group: GroupBy, order: Order) -> Vec<Group> {
     let mut groups = bucket(issues, group);
     for group in &mut groups {
@@ -285,7 +283,6 @@ mod tests {
             GroupBy::None,
             Order::Priority(OrderDirection::Usual),
         );
-        // B (urgent), C (medium), A (none)
         let first = groups.first().ok_or("no groups")?;
         assert_eq!(first.indices, vec![1, 2, 0]);
 

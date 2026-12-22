@@ -11,11 +11,11 @@ expression: "render_to_string(&mut app, 90, 22)"
 │ ‼ ○ DAN2-3   Add gluten-free base …││ ┃ dan 2h ago  Still climbing. Confirmed the…  m  │
 │ ▲ ○ DAN-13   Introduce a maple-bac…││                                                  │
 │Backlog 2                           ││ Symptoms                                         │
-│ ▲ ◌ DAN2-5   Sett┌React─────────────────────────────────────────────┐                  │
-│   ◌ DAN-15   Coff│Current: 👀  1 🚀  1                                │e oven creeps     │
-│                  │Add:     👍    ❤️    🎉    😄    😕    👎               │ore the cheese    │
-│                  │h/l move · j/k row · enter toggle · c custom · esc│                  │
-│                  └──────────────────────────────────────────────────┘                  │
+│ ▲ ◌ DAN2-5   S┌React────────────────────────────────────────────────────┐              │
+│   ◌ DAN-15   C│Current: 👀  1 🚀  1                                       │en creeps     │
+│               │Add:     👍    ❤️    🎉    😄    😕    👎                      │the cheese    │
+│               │h/l move   j/k row   enter toggle   c custom   esc cancel│              │
+│               └─────────────────────────────────────────────────────────┘              │
 ╰──────────────────────────────1 of 7╯│ • Expected: steady 430°C                         │
 ╭2 Queue─────────────────────────────╮│ • Actual: 470-480°C                              │
 │space on any ticket puts it here    ││ • Suspect the flue damper is sticking open       │

@@ -20,8 +20,6 @@ pub enum ApiError {
     },
     #[error("${0} is not set")]
     UnsetVariable(String),
-    #[error("{0}")]
-    Auth(String),
     #[error("Linear returned errors: {}", .0.join("; "))]
     GraphQl(Vec<String>),
     #[error("Linear returned an empty response")]
@@ -33,7 +31,7 @@ pub enum ApiError {
 impl ApiError {
     pub fn is_auth(&self) -> bool {
         match self {
-            ApiError::Auth(_) | ApiError::Rejected { .. } | ApiError::UnsetVariable(_) => true,
+            ApiError::Rejected { .. } | ApiError::UnsetVariable(_) => true,
             ApiError::Status { status, .. } => *status == 401 || *status == 403,
             ApiError::GraphQl(messages) => messages
                 .iter()
@@ -56,7 +54,6 @@ impl ApiError {
             },
             ApiError::Rejected { .. }
             | ApiError::UnsetVariable(_)
-            | ApiError::Auth(_)
             | ApiError::Empty
             | ApiError::NotFound { .. } => self.to_string(),
         }
@@ -79,10 +76,7 @@ impl ApiError {
                  another workspace."
             )),
             ApiError::GraphQl(messages) if messages.len() > 1 => Some(messages.join("\n")),
-            ApiError::GraphQl(_)
-            | ApiError::Auth(_)
-            | ApiError::Empty
-            | ApiError::NotFound { .. } => None,
+            ApiError::GraphQl(_) | ApiError::Empty | ApiError::NotFound { .. } => None,
         }
     }
 }
@@ -135,7 +129,6 @@ mod tests {
 
     #[test]
     fn auth_errors_are_recognised() {
-        assert!(ApiError::Auth("expired".into()).is_auth());
         assert!(ApiError::Status {
             status: 401,
             body: String::new()

@@ -19,7 +19,7 @@ impl CheckOutcome {
         match error {
             ApiError::UnsetVariable(_) => CheckOutcome::NotSet,
             ApiError::Http(_) => CheckOutcome::Unreachable,
-            ApiError::Auth(_) | ApiError::Rejected { .. } => CheckOutcome::Rejected,
+            ApiError::Rejected { .. } => CheckOutcome::Rejected,
             error if error.is_auth() => CheckOutcome::Rejected,
             ApiError::Status { .. }
             | ApiError::GraphQl(_)

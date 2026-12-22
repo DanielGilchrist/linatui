@@ -61,12 +61,14 @@ pub const REACTIONS: Keymap<ReactionInput> = Keymap {
 };
 
 pub const REACTIONS_HINTS: &[Hint<ReactionInput>] = &[
-    Hint::Literal {
-        keys: "h/l",
+    Hint::Pair {
+        forward: ReactionInput::Left,
+        back: ReactionInput::Right,
         label: "move",
     },
-    Hint::Literal {
-        keys: "j/k",
+    Hint::Pair {
+        forward: ReactionInput::Down,
+        back: ReactionInput::Up,
         label: "row",
     },
     Hint::Bound(ReactionInput::Toggle),

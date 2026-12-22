@@ -9,8 +9,6 @@ pub enum PickerKind {
     Priority,
 }
 
-/// Assignees are not enumerated: an account can hold thousands, so the picker
-/// offers yourself and searches for anyone else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssignOptions {
     Suggested,

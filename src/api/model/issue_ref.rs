@@ -1,8 +1,6 @@
 use super::id::IssueId;
 use super::issue::IssueDetail;
 
-/// How an issue was designated before it is fetched.
-/// A pasted URL or typed `DAN-14` yields an identifier, which is not an id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IssueRef {
     Id(IssueId),

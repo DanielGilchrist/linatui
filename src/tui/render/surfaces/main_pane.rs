@@ -17,6 +17,7 @@ use crate::api::{
     CommentId, IssueDetail, IssueSummary, NotificationItem, PullRequest, PullRequestState,
     SubIssue, ThreadedComment, User,
 };
+use crate::tui::action::Action;
 use crate::tui::app::App;
 use crate::tui::cache::CacheStatus;
 use crate::tui::focus::{Face, Focus};
@@ -192,9 +193,8 @@ fn pane_title(
         let way_in = match app.focus() {
             _ if !reachable => None,
             Focus::Main(open) if open == name => None,
-            Focus::Main(_) => Some("m "),
-            Focus::List if name == app.front() => Some("enter "),
-            Focus::List => Some("m "),
+            Focus::List if name == app.front() => Action::EnterMain.keys(app.focus()),
+            Focus::Main(_) | Focus::List => Action::SwapFace.keys(app.focus()),
         };
         let style = if app.focus() == Focus::Main(name) {
             Emphasis::Focused.title()
@@ -204,7 +204,7 @@ fn pane_title(
             theme::dim()
         };
 
-        spans.extend(way_in.map(theme::key));
+        spans.extend(way_in.map(|key| theme::key(format!("{key} "))));
         spans.push(Span::styled(titles.of(name).to_string(), style));
     }
 
@@ -233,17 +233,19 @@ fn draw_pane(
     if focused {
         let list = fit(&app.workspace.title_of(app.here()), 30);
 
+        let back = Action::Back.keys(app.focus()).unwrap_or_default();
+
         block = block.title_bottom(Line::from(vec![
-            theme::key("esc"),
+            theme::key(back),
             Span::styled(format!(" back to {list}"), theme::dim()),
         ]));
     }
 
     if pane.scroll_max > 0 {
         let key = match app.focus() {
-            Focus::Main(open) if open == face => "j",
-            Focus::List if app.facing() == face => "J",
-            _ => "",
+            Focus::Main(open) if open == face => Action::SelectNext.keys(app.focus()),
+            Focus::List if app.facing() == face => Action::ScrollMainDown.keys(app.focus()),
+            _ => None,
         };
 
         block = block.title_bottom(remaining(pane.scroll_max - from, key).right_aligned());
@@ -256,14 +258,14 @@ fn draw_pane(
     app.ui.drawn.images.extend(drawn);
 }
 
-fn remaining(more: usize, key: &'static str) -> Line<'static> {
+fn remaining(more: usize, key: Option<String>) -> Line<'static> {
     if more == 0 {
         return Line::styled("end", theme::dim());
     }
 
     Line::from(vec![
         Span::styled(format!("{more} more "), theme::dim()),
-        theme::key(key),
+        theme::key(key.unwrap_or_default()),
         Span::styled("↓", theme::dim()),
     ])
 }

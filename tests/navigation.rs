@@ -1,4 +1,12 @@
+#[path = "support/home.rs"]
+mod home;
+#[path = "support/items.rs"]
+mod items;
+mod support;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use home::{clock, open_home, settle_shown};
+use items::{base_issue, base_notification};
 use linear_tui::api::fixture::FixtureClient;
 use linear_tui::api::{
     Credential, Cursor, IssueId, IssueSummary, NotificationId, NotificationItem, OAuthToken, Page,
@@ -17,7 +25,7 @@ use linear_tui::tui::panels::{arrivals, unseen, Memory, Panels, RowKey, Setup, S
 use linear_tui::tui::render_to_string;
 use linear_tui::tui::run::settle;
 use linear_tui::tui::status::Status;
-use linear_tui::tui::update::{apply, handle_key, initial_commands, reconnect, show_current, tick};
+use linear_tui::tui::update::{apply, handle_key, reconnect, tick};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -29,30 +37,17 @@ struct Driver {
 
 impl Driver {
     async fn start() -> Self {
-        let mut app = App::new();
-        app.now = Timestamp::from("2026-07-16T21:00:00Z");
-        app.session.upsert_account(Account {
-            workspace_key: "ws".into(),
-            org_name: "Test".into(),
-            credential: Credential::PersonalKey("k".into()),
-        });
-        assert!(app.session.activate("ws"));
+        let client = FixtureClient::sample();
 
-        let mut driver = Self {
-            app,
-            client: FixtureClient::sample(),
+        Self {
+            app: open_home(&client).await,
+            client,
             stored: Vec::new(),
-        };
-        let commands = initial_commands(&mut driver.app);
-        settle(&mut driver.app, &driver.client, commands.into()).await;
-        driver.settle_shown().await;
-
-        driver
+        }
     }
 
     async fn settle_shown(&mut self) {
-        let shown = show_current(&mut self.app);
-        settle(&mut self.app, &self.client, shown).await;
+        settle_shown(&mut self.app, &self.client).await;
     }
 
     async fn press(&mut self, keys: &str) {
@@ -137,7 +132,10 @@ async fn j_and_k_stop_at_the_ends_of_a_panel() {
     assert_eq!(driver.selected(), Some("DAN2-7"));
 
     driver.press("jjjjjjjjjjjj").await;
-    assert_eq!(driver.app.here().show.to_string(), "assignee:me");
+    assert_eq!(driver.selected(), Some("DAN-15"));
+
+    driver.press("j").await;
+    assert_eq!(driver.selected(), Some("DAN-15"));
 }
 
 #[tokio::test]
@@ -566,30 +564,14 @@ const ASSIGNED: &str = "[[panel]]\ntab = [{ show = \"assignee:me\" }]\n";
 
 fn app_with(setup: &str) -> TestResult<App> {
     let mut app = App::new();
-    app.now = Timestamp::from("2026-07-16T21:00:00Z");
+    app.now = clock();
     app.workspace.panels = Panels::new(Setup::parse(setup)?, Memory::default());
 
     Ok(app)
 }
 
 fn issue(number: u32) -> IssueSummary {
-    IssueSummary {
-        id: IssueId::from_raw(format!("i{number}")),
-        identifier: format!("ENG-{number}"),
-        title: None,
-        state: WorkflowState {
-            name: "Todo".into(),
-            state_type: StateType::Unstarted,
-        },
-        priority: Default::default(),
-        assignee: None,
-        labels: Vec::new(),
-        url: String::new(),
-        branch_name: String::new(),
-        team_id: Default::default(),
-        updated_at: Default::default(),
-        parent: None,
-    }
+    base_issue(&format!("i{number}"), &format!("ENG-{number}"))
 }
 
 fn child_of(parent: &IssueSummary, number: u32) -> IssueSummary {
@@ -972,14 +954,11 @@ const INBOX: &str = "[[panel]]\ntab = [{ show = \"inbox\" }]\n";
 
 fn notification(number: u32, is_read: bool) -> NotificationItem {
     NotificationItem {
-        id: NotificationId::from_raw(format!("n{number}")),
         title: format!("Message {number}"),
-        what: "commented".into(),
         issue: Some(issue(number)),
-        comment_id: None,
-        created_at: Timestamp::from_epoch(1000 - i64::from(number)),
         is_read,
         grouping_key: format!("g{number}"),
+        ..base_notification(&format!("n{number}"), 1000 - i64::from(number))
     }
 }
 

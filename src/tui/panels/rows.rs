@@ -201,7 +201,7 @@ impl<'a> Listing<'a> {
         self.place_at(self.position(key)?)
     }
 
-    pub fn key_at(&self, index: usize) -> Option<RowKey> {
+    fn key_at(&self, index: usize) -> Option<RowKey> {
         self.rows.get(index).and_then(Row::key)
     }
 }
