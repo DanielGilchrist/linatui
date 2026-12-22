@@ -1,3 +1,5 @@
+use std::hash::{Hash, Hasher};
+
 use serde::{Deserialize, Serialize};
 
 use crate::api::{FilterError, IssueFilter, IssueNumber, SavedView};
@@ -19,10 +21,24 @@ pub enum Source {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ViewHandle(String);
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub struct Query {
     text: String,
     filter: IssueFilter,
+}
+
+impl PartialEq for Query {
+    fn eq(&self, other: &Self) -> bool {
+        self.filter == other.filter
+    }
+}
+
+impl Eq for Query {}
+
+impl Hash for Query {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.filter.hash(state);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -65,6 +81,20 @@ impl Query {
             text: text.split_whitespace().collect::<Vec<_>>().join(" "),
             filter: IssueFilter::parse(text)?,
         })
+    }
+
+    pub fn assigned_to_me() -> Self {
+        Self {
+            text: "assignee:me".into(),
+            filter: IssueFilter::assigned_to_me(),
+        }
+    }
+
+    pub fn assigned_to_me_this_cycle() -> Self {
+        Self {
+            text: "assignee:me cycle:current".into(),
+            filter: IssueFilter::assigned_to_me_this_cycle(),
+        }
     }
 
     pub fn filter(&self) -> &IssueFilter {
@@ -188,6 +218,22 @@ mod tests {
         }
 
         Ok(())
+    }
+
+    #[test]
+    fn a_filter_is_the_same_source_however_it_is_typed() {
+        assert_eq!(
+            Source::parse("assignee:ME"),
+            Ok(Source::Filter(Query::assigned_to_me()))
+        );
+        assert_ne!(Source::parse("team:eng"), Source::parse("team:ops"));
+    }
+
+    #[test]
+    fn the_built_in_filters_read_back_as_themselves() {
+        for query in [Query::assigned_to_me(), Query::assigned_to_me_this_cycle()] {
+            assert_eq!(Query::parse(&query.text), Ok(query));
+        }
     }
 
     #[test]

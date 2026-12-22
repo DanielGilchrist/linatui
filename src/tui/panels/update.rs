@@ -1,10 +1,11 @@
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::{
-    arrivals, default_grouping, default_order, OpenPicker, Placement, Row, Setup, SetupInput,
-    SetupMenu, SetupRefusal, Source, SETUP,
+    arrivals, beside, default_grouping, default_order, listing, rows::ancestors, rows::order_of,
+    Arrival, Look, OpenPicker, Place, Placement, Row, RowKey, Setup, SetupInput, SetupMenu,
+    SetupRefusal, Source, Tab, SETUP,
 };
-use crate::api::{IssueNumber, NotificationTarget};
+use crate::api::{IssueNumber, NotificationTarget, Order};
 use crate::tui::app::App;
 use crate::tui::feed::{access_all, access_here, access_source};
 use crate::tui::focus::{Direction, Focus};
@@ -42,10 +43,8 @@ pub(crate) fn open_source(app: &mut App, source: Source, placement: Placement) -
     app.leave_main();
     app.ui.find_query = None;
 
-    let held = app.workspace.panels.setup().find(&source);
-
-    if let Some(at) = held {
-        app.workspace.panels.show(at.panel, &source);
+    if app.workspace.panels.setup().find(&source).is_some() {
+        app.workspace.panels.show(&source);
         let effects = access_here(app);
 
         return match placement {
@@ -66,10 +65,9 @@ pub(crate) fn open_source(app: &mut App, source: Source, placement: Placement) -
         Placement::Panel => app.workspace.panels.add_panel(source.clone()),
     };
 
-    let mut effects = access_source(app, &source);
-
     match changed {
         Ok(()) => {
+            let mut effects = access_source(app, &source);
             effects.push(save_setup(app));
             Report::with_status(effects, Status::SetupSaved)
         }
@@ -95,6 +93,8 @@ fn refuse(app: &mut App, refusal: SetupRefusal) -> Report {
         }
         SetupRefusal::Temporary => Report::status(Status::TemporaryTab),
         SetupRefusal::OnlyTab => Report::status(Status::OnlyTab),
+        SetupRefusal::AlreadyThere => Report::status(Status::AlreadyInPanels),
+        SetupRefusal::NoSuchTab => Report::status(Status::NoSuchTab),
     }
 }
 
@@ -103,6 +103,14 @@ pub(crate) fn report_unreadable(app: &mut App, complaint: String) {
         app,
         ProblemReport::new("Your panel setup can't be read, so it won't be changed. Te opens it")
             .with_detail(complaint),
+        Remedy::None,
+    );
+}
+
+pub(crate) fn report_forgotten(app: &mut App, complaint: String) {
+    problems::report(
+        app,
+        ProblemReport::new("Some of your queue and places couldn't be read").with_detail(complaint),
         Remedy::None,
     );
 }
@@ -150,7 +158,7 @@ pub(crate) fn keep_peek(app: &mut App) -> Report {
 }
 
 pub(crate) fn close_peek(app: &mut App) -> Effects {
-    if app.workspace.panels.is_peeking() && app.workspace.panels.close_peek() {
+    if app.workspace.panels.close_peek() {
         access_here(app)
     } else {
         Effects::default()
@@ -226,11 +234,13 @@ pub(crate) fn apply_setup(app: &mut App, menu: SetupMenu, key: KeyEvent) -> Outc
             )));
         }
         SetupInput::Undo => {
-            if !panels.undo() {
+            let undone = panels.undo();
+
+            if undone == Ok(false) {
                 return Outcome::set_reporting(Overlay::None, Status::NothingToUndo);
             }
 
-            return saved(app, Ok(true)).into_dismiss();
+            undone
         }
         SetupInput::Remove => panels.remove_tab().map(|()| true),
         SetupInput::MoveLeft => panels.move_tab(Direction::Prev),
@@ -282,16 +292,83 @@ pub(crate) fn go_to_new(app: &mut App) -> Report {
         .position(|arrival| Some(&arrival.row) == here.as_ref())
         .map_or(0, |at| (at + 1) % arrivals.len());
 
-    match arrivals.into_iter().nth(next) {
-        Some(arrival) => {
+    let reachable = arrivals
+        .iter()
+        .cycle()
+        .skip(next)
+        .take(arrivals.len())
+        .find_map(|arrival| Some((arrival, bring_into_view(app, arrival)?)));
+
+    match reachable {
+        Some((arrival, place)) => {
             app.leave_main();
-            app.workspace.panels.show(arrival.panel, &arrival.source);
-            app.put_cursor(&arrival.source, arrival.row, 0);
+            app.workspace.panels.show(&arrival.source);
+            app.put_cursor(&arrival.source, place);
 
             access_here(app).into()
         }
         None => Report::status(Status::NothingNew),
     }
+}
+
+fn bring_into_view(app: &mut App, arrival: &Arrival) -> Option<Place> {
+    let at = app.workspace.panels.setup().find(&arrival.source)?;
+    let tab = app
+        .workspace
+        .panels
+        .setup()
+        .panels()
+        .get(at.panel)?
+        .get(at.tab)?
+        .clone();
+
+    if let Some(place) = unfold_to(app, &tab, &arrival.row) {
+        return Some(place);
+    }
+
+    if app.workspace.panels.shows_closed(&tab.show) {
+        return None;
+    }
+
+    app.workspace.panels.show_closed(&tab.show);
+    let place = unfold_to(app, &tab, &arrival.row);
+
+    if place.is_none() {
+        app.workspace.panels.hide_closed(&tab.show);
+    }
+
+    place
+}
+
+fn unfold_to(app: &mut App, tab: &Tab, row: &RowKey) -> Option<Place> {
+    let above = match row {
+        RowKey::Issue(id) => ancestors(&app.workspace, &tab.show, id),
+        RowKey::Notification(_) => Vec::new(),
+    };
+
+    let mut unfolded = Vec::new();
+
+    for id in above {
+        let is_folded = listing(&app.workspace, tab).rows.iter().any(|row| {
+            matches!(row, Row::Issue(row)
+                if row.issue.id == id && row.branch.is_some_and(|branch| !branch.open))
+        });
+
+        if is_folded {
+            app.workspace.panels.toggle_fold(&id);
+            unfolded.push(id);
+        }
+    }
+
+    let place = listing(&app.workspace, tab).place_of(row);
+
+    if place.is_none() {
+        for id in unfolded {
+            app.workspace.panels.toggle_fold(&id);
+        }
+    }
+
+    place
 }
 
 pub(crate) fn toggle_queued(app: &mut App) -> Report {
@@ -314,10 +391,29 @@ pub(crate) fn toggle_queued(app: &mut App) -> Report {
     }
 }
 
-pub(crate) fn move_queued(app: &mut App, direction: Direction) {
-    if let Some(id) = app.selected_issue().map(|issue| issue.id.clone()) {
-        app.workspace.panels.move_queued(&id, direction);
+pub(crate) fn move_queued(app: &mut App, direction: Direction) -> Report {
+    let order = order_of(&app.workspace, app.here());
+
+    if order != Order::Listed {
+        return Report::status(Status::QueueSorted(order.sort_by()));
     }
+
+    let listing = app.listing();
+    let swap = app
+        .selected_row()
+        .and_then(|row| row.key())
+        .and_then(|moving| {
+            let at = listing.position(&moving)?;
+            let past = listing.key_at(beside(at, listing.rows.len(), direction)?)?;
+
+            Some((moving, past))
+        });
+
+    if let Some((RowKey::Issue(moving), RowKey::Issue(past))) = swap {
+        app.workspace.panels.move_queued(&moving, &past);
+    }
+
+    Effects::default().into()
 }
 
 pub(crate) fn toggle_done(app: &mut App) -> Report {
@@ -387,8 +483,8 @@ pub(crate) fn cycle_group(app: &mut App) -> Report {
     let label = next.label();
     let explicit = matches!(app.here().show, Source::View(_)) || next != default;
 
-    display_changed(app, Status::GroupedBy(label), |tab| {
-        tab.group = explicit.then_some(next);
+    display_changed(app, Status::GroupedBy(label), |look| {
+        *look.group = explicit.then_some(next);
     })
 }
 
@@ -397,12 +493,12 @@ pub(crate) fn cycle_sort(app: &mut App) -> Report {
     let next = app.here().sort.unwrap_or(default).next();
     let explicit = matches!(app.here().show, Source::View(_)) || next != default;
 
-    display_changed(app, Status::SortedBy(next), |tab| {
-        tab.sort = explicit.then_some(next);
+    display_changed(app, Status::SortedBy(next), |look| {
+        *look.sort = explicit.then_some(next);
     })
 }
 
-fn display_changed(app: &mut App, status: Status, change: impl FnOnce(&mut super::Tab)) -> Report {
+fn display_changed(app: &mut App, status: Status, change: impl FnOnce(Look<'_>)) -> Report {
     match app.workspace.panels.change_here(change) {
         Ok(kept) => Report::with_status(Effects::when(kept, save_setup(app)), status),
         Err(refusal) => refuse(app, refusal),

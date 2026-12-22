@@ -338,14 +338,14 @@ mod tests {
         assert_eq!(
             mixed,
             json!({"and": [{"or": [
-                {"cycle": {"null": true}, "state": unfinished},
                 {"cycle": {"isActive": {"eq": true}}},
+                {"cycle": {"null": true}, "state": unfinished},
             ]}]})
         );
 
         let asked = sent(&IssueFilter::parse("type:completed cycle:none,current")?)?;
 
-        assert_eq!(asked["and"][1]["or"][0], json!({"cycle": {"null": true}}));
+        assert_eq!(asked["and"][1]["or"][1], json!({"cycle": {"null": true}}));
 
         Ok(())
     }

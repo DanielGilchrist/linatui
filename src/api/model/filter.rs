@@ -14,13 +14,13 @@ pub enum IssueFilter {
     Terms(NonEmpty<FilterTerm>),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FilterTerm {
-    Match { negated: bool, field: FilterField },
+    Match { field: FilterField, negated: bool },
     Under(NonEmpty<IssueNumber>),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FilterField {
     Team(NonEmpty<String>),
     State(NonEmpty<String>),
@@ -31,14 +31,14 @@ pub enum FilterField {
     Label(NonEmpty<String>),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AssigneeRef {
     Me,
     Nobody,
     Named(String),
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CycleRef {
     Current,
     Next,
@@ -47,7 +47,7 @@ pub enum CycleRef {
     Number(u32),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(try_from = "String", into = "String")]
 pub struct IssueNumber {
     pub team: String,
@@ -114,6 +114,20 @@ impl IssueFilter {
         }))
     }
 
+    pub fn assigned_to_me_this_cycle() -> Self {
+        let mine = FilterField::Assignee(NonEmpty::one(AssigneeRef::Me));
+        let this_cycle = FilterField::Cycle(NonEmpty::one(CycleRef::Current));
+        let matching = |field| FilterTerm::Match {
+            negated: false,
+            field,
+        };
+
+        let mut terms = NonEmpty::one(matching(mine));
+        terms.push(matching(this_cycle));
+
+        IssueFilter::Terms(terms)
+    }
+
     pub fn under(root: IssueNumber) -> Self {
         IssueFilter::Terms(NonEmpty::one(FilterTerm::Under(NonEmpty::one(root))))
     }
@@ -164,7 +178,7 @@ impl IssueFilter {
             .collect::<Result<Vec<_>, _>>()?;
 
         NonEmpty::from_vec(terms)
-            .map(IssueFilter::Terms)
+            .map(|terms| IssueFilter::Terms(terms.distinct()))
             .ok_or(FilterError::Empty)
     }
 }
@@ -201,19 +215,22 @@ impl FilterTerm {
             return Err(FilterError::MissingValue(key));
         };
 
-        let words = || values.map(|value| value.replace('_', " "));
+        let word = |value: &str| value.replace('_', " ").to_lowercase();
+        let words = || values.map(|value| word(value)).distinct();
 
         let field = match key.as_str() {
             "team" => FilterField::Team(words()),
             "state" => FilterField::State(words()),
             "label" => FilterField::Label(words()),
-            "assignee" => {
-                FilterField::Assignee(values.map(|value| match value.to_lowercase().as_str() {
-                    "me" => AssigneeRef::Me,
-                    "none" => AssigneeRef::Nobody,
-                    _ => AssigneeRef::Named(value.replace('_', " ")),
-                }))
-            }
+            "assignee" => FilterField::Assignee(
+                values
+                    .map(|value| match word(value).as_str() {
+                        "me" => AssigneeRef::Me,
+                        "none" => AssigneeRef::Nobody,
+                        name => AssigneeRef::Named(name.to_string()),
+                    })
+                    .distinct(),
+            ),
             "type" => FilterField::Type(each(
                 &values,
                 "type",
@@ -243,19 +260,21 @@ impl FilterTerm {
     }
 }
 
-fn each<T>(
+fn each<T: Ord>(
     values: &NonEmpty<&str>,
     key: &'static str,
     expected: &'static str,
     read: impl Fn(&str) -> Option<T>,
 ) -> Result<NonEmpty<T>, FilterError> {
-    values.try_map(|value| {
-        read(&value.to_lowercase()).ok_or_else(|| FilterError::UnknownValue {
-            key,
-            value: value.to_string(),
-            expected,
+    values
+        .try_map(|value| {
+            read(&value.to_lowercase()).ok_or_else(|| FilterError::UnknownValue {
+                key,
+                value: value.to_string(),
+                expected,
+            })
         })
-    })
+        .map(NonEmpty::distinct)
 }
 
 fn state_type(value: &str) -> Option<StateType> {
@@ -316,6 +335,30 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn order_case_and_repeats_do_not_change_a_filter() {
+        for (one, other) in [
+            ("assignee:me team:eng", "team:ENG assignee:ME"),
+            ("label:big_bug,ui", "label:UI,Big_Bug,ui"),
+            ("type:started,backlog", "type:backlog,started"),
+            (
+                "assignee:sam -team:eng",
+                "-team:ENG assignee:Sam assignee:sam",
+            ),
+        ] {
+            assert_eq!(IssueFilter::parse(one), IssueFilter::parse(other), "{one}");
+        }
+
+        assert_ne!(
+            IssueFilter::parse("team:eng,ops"),
+            IssueFilter::parse("team:eng team:ops")
+        );
+        assert_eq!(
+            IssueFilter::parse("cycle:current assignee:me"),
+            Ok(IssueFilter::assigned_to_me_this_cycle())
+        );
     }
 
     #[test]

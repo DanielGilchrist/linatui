@@ -1,6 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NonEmpty<T> {
     head: T,
     tail: Vec<T>,
@@ -37,6 +37,26 @@ impl<T> NonEmpty<T> {
         })
     }
 
+    pub fn distinct(self) -> Self
+    where
+        T: Ord,
+    {
+        let mut head = self.head;
+        let mut tail = self.tail;
+
+        for item in &mut tail {
+            if *item < head {
+                std::mem::swap(&mut head, item);
+            }
+        }
+
+        tail.retain(|item| *item != head);
+        tail.sort();
+        tail.dedup();
+
+        Self { head, tail }
+    }
+
     pub fn into_vec(self) -> Vec<T> {
         std::iter::once(self.head).chain(self.tail).collect()
     }
@@ -45,18 +65,28 @@ impl<T> NonEmpty<T> {
         std::num::NonZeroUsize::MIN.saturating_add(self.tail.len())
     }
 
-    pub fn at(&self, index: usize) -> &T {
+    pub fn first(&self) -> &T {
+        &self.head
+    }
+
+    pub fn get(&self, index: usize) -> Option<&T> {
         match index.checked_sub(1) {
-            None => &self.head,
-            Some(rest) => self.tail.get(rest).unwrap_or(&self.head),
+            None => Some(&self.head),
+            Some(rest) => self.tail.get(rest),
         }
     }
 
-    pub fn at_mut(&mut self, index: usize) -> &mut T {
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
         match index.checked_sub(1) {
-            None => &mut self.head,
-            Some(rest) => self.tail.get_mut(rest).unwrap_or(&mut self.head),
+            None => Some(&mut self.head),
+            Some(rest) => self.tail.get_mut(rest),
         }
+    }
+
+    pub fn get_or_last(&self, index: usize) -> (usize, &T) {
+        let index = index.min(self.tail.len());
+
+        (index, self.get(index).unwrap_or(&self.head))
     }
 
     pub fn contains(&self, item: &T) -> bool

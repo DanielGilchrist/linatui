@@ -280,14 +280,8 @@ pub(crate) fn apply_action(app: &mut App, action: Action) -> Effects {
         Action::SeeAll => panels::see_all(app).write(app),
         Action::ToggleDone => panels::toggle_done(app).write(app),
         Action::ToggleQueued => panels::toggle_queued(app).write(app),
-        Action::QueueEarlier => {
-            panels::move_queued(app, Direction::Prev);
-            Effects::default()
-        }
-        Action::QueueLater => {
-            panels::move_queued(app, Direction::Next);
-            Effects::default()
-        }
+        Action::QueueEarlier => panels::move_queued(app, Direction::Prev).write(app),
+        Action::QueueLater => panels::move_queued(app, Direction::Next).write(app),
         Action::Fold => {
             panels::fold(app, false);
             Effects::default()

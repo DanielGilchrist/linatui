@@ -4,16 +4,17 @@ mod open;
 mod rows;
 mod setup;
 mod setup_menu;
+mod setup_text;
 mod source;
 pub(crate) mod update;
 
 pub use arrivals::{arrivals, is_new, unseen, Arrival};
-pub use memory::{Memory, Place, RowKey};
+pub use memory::{Listed, Memory, MemoryError, Place, ReadMemory, RowKey};
 pub use open::{Candidate, OpenPicker, Placement};
 pub use rows::{
     default_grouping, default_order, listing, Branch, IssueRow, Listing, Progress, Row,
 };
-pub use setup::{Panel, Position, Setup, Tab};
+pub use setup::{Look, Panel, Position, Setup, SetupRefusal, Tab};
 pub use setup_menu::{SetupInput, SetupMenu, SETUP};
 pub use source::{Query, Source, SourceError, ViewHandle};
 
@@ -23,19 +24,29 @@ use super::focus::Direction;
 use crate::api::{IssueId, IssueSummary, Timestamp};
 
 const UNDO_DEPTH: usize = 50;
+const RETRY_AFTER: i64 = 60;
 
 #[derive(Debug, Clone)]
 struct Peek {
-    panel: usize,
     tab: Tab,
-    from: Source,
+    beside: Source,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SetupRefusal {
-    Unreadable(String),
-    Temporary,
-    OnlyTab,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Unsaved {
+    #[default]
+    Nothing,
+    Changes,
+    Failed {
+        at: Timestamp,
+        warning: Warning,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Warning {
+    Due,
+    Given,
 }
 
 #[derive(Default)]
@@ -44,7 +55,7 @@ pub struct Panels {
     undo: Vec<Setup>,
     unreadable: Option<String>,
     memory: Memory,
-    unsaved: bool,
+    unsaved: Unsaved,
     peek: Option<Peek>,
     showing_closed: HashSet<Source>,
 }
@@ -59,23 +70,69 @@ impl Panels {
     }
 
     pub fn restore(&mut self, setup: Result<Setup, String>, memory: Memory, now: Timestamp) {
-        self.memory = memory;
-        self.memory.forget_old(now);
+        let readable = setup.is_ok();
         self.adopt(setup);
-        self.memory.forget_others(&self.setup);
+
+        self.memory = memory;
+        self.unsaved = Unsaved::Nothing;
+        self.memory.forget_old(now);
+
+        if readable {
+            self.memory.forget_others(&self.setup);
+        }
     }
 
     pub fn adopt(&mut self, setup: Result<Setup, String>) {
         match setup {
             Ok(setup) => {
-                self.setup = setup;
                 self.unreadable = None;
+
+                if setup != self.setup {
+                    self.clear_peek();
+                    self.undo.clear();
+                    self.install(setup);
+                }
             }
             Err(complaint) => self.unreadable = Some(complaint),
         }
+    }
 
-        self.peek = None;
-        self.undo.clear();
+    fn install(&mut self, setup: Setup) -> Setup {
+        let here = self.here().show.clone();
+        let replaced = std::mem::replace(&mut self.setup, setup);
+        let setup = &self.setup;
+
+        self.peek = self
+            .peek
+            .take()
+            .filter(|peek| setup.find(&peek.tab.show).is_none())
+            .map(|peek| Peek {
+                beside: setup.nearest_to(&peek.beside, &replaced).clone(),
+                ..peek
+            });
+
+        if self.panel_of(&here).is_some() {
+            self.show(&here);
+        } else if let Some(panel) = self.panel_of(self.setup.nearest_to(&here, &replaced)) {
+            self.focus(panel);
+        }
+
+        replaced
+    }
+
+    fn clear_peek(&mut self) -> bool {
+        let was_peeking = self.is_peeking();
+        let Some(peek) = self.peek.take() else {
+            return false;
+        };
+
+        self.memory_mut().visits.forget(&peek.tab.show);
+
+        if was_peeking {
+            self.show(&peek.beside);
+        }
+
+        true
     }
 
     pub fn setup(&self) -> &Setup {
@@ -87,19 +144,63 @@ impl Panels {
     }
 
     pub fn memory_mut(&mut self) -> &mut Memory {
-        self.unsaved = true;
+        self.note_unsaved();
 
         &mut self.memory
     }
 
+    fn note_unsaved(&mut self) {
+        self.unsaved = match self.unsaved {
+            Unsaved::Nothing | Unsaved::Changes => Unsaved::Changes,
+            failed @ Unsaved::Failed { .. } => failed,
+        };
+    }
+
     pub fn refresh_queued(&mut self, issues: &[IssueSummary]) {
         if self.memory.refresh_queued(issues) {
-            self.unsaved = true;
+            self.note_unsaved();
         }
     }
 
-    pub fn take_unsaved(&mut self) -> Option<Memory> {
-        std::mem::take(&mut self.unsaved).then(|| self.memory.clone())
+    pub fn unsaved_memory(&self) -> Option<&Memory> {
+        match self.unsaved {
+            Unsaved::Nothing => None,
+            Unsaved::Changes | Unsaved::Failed { .. } => Some(&self.memory),
+        }
+    }
+
+    pub fn memory_is_due(&self, now: Timestamp) -> bool {
+        match self.unsaved {
+            Unsaved::Nothing => false,
+            Unsaved::Changes => true,
+            Unsaved::Failed { at, .. } => now.seconds_since(at) >= RETRY_AFTER,
+        }
+    }
+
+    pub fn memory_saved(&mut self, merged: Option<Memory>) {
+        if let Some(merged) = merged {
+            self.memory = merged;
+        }
+
+        self.unsaved = Unsaved::Nothing;
+    }
+
+    pub fn memory_not_saved(&mut self, now: Timestamp) {
+        let warning = match self.unsaved {
+            Unsaved::Nothing | Unsaved::Changes => Warning::Due,
+            Unsaved::Failed { warning, .. } => warning,
+        };
+
+        self.unsaved = Unsaved::Failed { at: now, warning };
+    }
+
+    pub fn take_unsaved_warning(&mut self) -> bool {
+        match &mut self.unsaved {
+            Unsaved::Nothing | Unsaved::Changes => false,
+            Unsaved::Failed { warning, .. } => {
+                std::mem::replace(warning, Warning::Given) == Warning::Due
+            }
+        }
     }
 
     pub fn count(&self) -> usize {
@@ -107,37 +208,74 @@ impl Panels {
     }
 
     pub fn current(&self) -> usize {
-        self.memory.panel.min(self.count() - 1)
-    }
-
-    pub fn tabs(&self, panel: usize) -> Vec<&Tab> {
-        let peek = self
-            .peek
-            .iter()
-            .filter(|peek| peek.panel == panel)
-            .map(|peek| &peek.tab);
-
-        self.setup.panels().at(panel).iter().chain(peek).collect()
-    }
-
-    pub fn active_index(&self, panel: usize) -> usize {
-        self.tabs(panel)
-            .iter()
-            .position(|tab| self.memory.open.contains(&tab.show))
+        self.memory
+            .visits
+            .latest_first()
+            .find_map(|source| self.panel_of(source))
             .unwrap_or(0)
     }
 
-    pub fn active(&self, panel: usize) -> &Tab {
-        let kept = self.setup.panels().at(panel);
+    fn panel_of(&self, source: &Source) -> Option<usize> {
+        let beside = self
+            .peek
+            .as_ref()
+            .filter(|peek| peek.tab.show == *source)
+            .map_or(source, |peek| &peek.beside);
 
-        match (&self.peek, self.active_index(panel)) {
-            (Some(peek), index) if peek.panel == panel && index >= kept.len().get() => &peek.tab,
-            (_, index) => kept.at(index),
-        }
+        self.setup.find(beside).map(|at| at.panel)
+    }
+
+    fn peeked_in(&self, panel: usize) -> Option<&Tab> {
+        self.peek
+            .as_ref()
+            .filter(|peek| self.panel_of(&peek.beside) == Some(panel))
+            .map(|peek| &peek.tab)
+    }
+
+    pub fn tabs(&self, panel: usize) -> Vec<&Tab> {
+        self.setup
+            .panels()
+            .get(panel)
+            .into_iter()
+            .flat_map(|kept| self.with_peek(panel, kept))
+            .collect()
+    }
+
+    fn with_peek<'a>(&'a self, panel: usize, kept: &'a Panel) -> impl Iterator<Item = &'a Tab> {
+        kept.iter().chain(self.peeked_in(panel))
+    }
+
+    pub fn active_index(&self, panel: usize) -> usize {
+        self.setup
+            .panels()
+            .get(panel)
+            .map_or(0, |kept| self.shown_in(panel, kept).0)
+    }
+
+    fn shown_in<'a>(&'a self, panel: usize, kept: &'a Panel) -> (usize, &'a Tab) {
+        self.memory
+            .visits
+            .latest_first()
+            .find_map(|source| {
+                self.with_peek(panel, kept)
+                    .enumerate()
+                    .find(|(_, tab)| tab.show == *source)
+            })
+            .unwrap_or((0, kept.first()))
+    }
+
+    pub fn shown(&self) -> impl Iterator<Item = &Tab> {
+        self.setup
+            .panels()
+            .iter()
+            .enumerate()
+            .map(|(panel, kept)| self.shown_in(panel, kept).1)
     }
 
     pub fn here(&self) -> &Tab {
-        self.active(self.current())
+        let (panel, kept) = self.setup.panels().get_or_last(self.current());
+
+        self.shown_in(panel, kept).1
     }
 
     pub fn is_temporary(&self, source: &Source) -> bool {
@@ -162,33 +300,25 @@ impl Panels {
         sources
     }
 
-    pub fn show(&mut self, panel: usize, source: &Source) {
-        let shown: Vec<Source> = self
-            .tabs(panel)
-            .iter()
-            .map(|tab| tab.show.clone())
-            .collect();
-        let memory = self.memory_mut();
-
-        memory.open.retain(|open| !shown.contains(open));
-        memory.open.insert(source.clone());
-        memory.panel = panel;
+    pub fn show(&mut self, source: &Source) {
+        self.memory_mut().visits.visit(source.clone());
     }
 
     pub fn focus(&mut self, panel: usize) -> bool {
-        let exists = panel < self.count();
+        let Some(kept) = self.setup.panels().get(panel) else {
+            return false;
+        };
+        let source = self.shown_in(panel, kept).1.show.clone();
 
-        if exists {
-            self.memory_mut().panel = panel;
-        }
+        self.show(&source);
 
-        exists
+        true
     }
 
     pub fn cycle_panel(&mut self, direction: Direction) {
         let next = direction.wrap(self.current(), self.setup.panels().len());
 
-        self.memory_mut().panel = next;
+        self.focus(next);
     }
 
     pub fn cycle_tab(&mut self, direction: Direction) {
@@ -198,59 +328,43 @@ impl Panels {
         let next = direction.wrap(self.active_index(panel), len);
 
         if let Some(source) = tabs.get(next).map(|tab| tab.show.clone()) {
-            self.show(panel, &source);
+            self.show(&source);
         }
     }
 
     pub fn peek(&mut self, source: Source) {
-        if let Some(at) = self.setup.find(&source) {
-            self.show(at.panel, &source);
+        if self.setup.find(&source).is_some() {
+            self.show(&source);
             return;
         }
 
-        let from = match self.peek.take() {
-            Some(peek) => {
-                self.memory.open.remove(&peek.tab.show);
-                peek.from
-            }
-            None => self.here().show.clone(),
-        };
-        let panel = self.current();
+        self.clear_peek();
+        let beside = self.here().show.clone();
 
         self.peek = Some(Peek {
-            panel,
             tab: Tab::new(source.clone()),
-            from,
+            beside,
         });
-        self.show(panel, &source);
+        self.show(&source);
     }
 
     pub fn close_peek(&mut self) -> bool {
-        let Some(peek) = self.peek.take() else {
-            return false;
-        };
-
-        self.memory_mut().open.remove(&peek.tab.show);
-
-        if let Some(at) = self.setup.find(&peek.from) {
-            if at.panel == peek.panel {
-                self.show(peek.panel, &peek.from);
-            }
-        }
-
-        true
+        self.is_peeking() && self.clear_peek()
     }
 
     pub fn keep_peek(&mut self) -> Result<bool, SetupRefusal> {
-        self.editable()?;
-
-        let Some(peek) = self.peek.take() else {
+        let Some(Peek { tab, beside }) = self.peek.clone() else {
             return Ok(false);
         };
-        let source = peek.tab.show.clone();
+        let panel = self
+            .setup
+            .find(&beside)
+            .ok_or(SetupRefusal::NoSuchTab)?
+            .panel;
+        let source = tab.show.clone();
 
-        self.edit(|setup| setup.add_tab(peek.panel, peek.tab))?;
-        self.show(peek.panel, &source);
+        self.edit(|setup| setup.add_tab(panel, tab))?;
+        self.show(&source);
 
         Ok(true)
     }
@@ -258,17 +372,17 @@ impl Panels {
     pub fn add_tab(&mut self, source: Source) -> Result<(), SetupRefusal> {
         let panel = self.current();
 
-        self.peek = None;
         self.edit(|setup| setup.add_tab(panel, Tab::new(source.clone())))?;
-        self.show(panel, &source);
+        self.clear_peek();
+        self.show(&source);
 
         Ok(())
     }
 
     pub fn add_panel(&mut self, source: Source) -> Result<(), SetupRefusal> {
-        self.peek = None;
         self.edit(|setup| setup.add_panel(Tab::new(source.clone())))?;
-        self.show(self.count() - 1, &source);
+        self.clear_peek();
+        self.show(&source);
 
         Ok(())
     }
@@ -280,9 +394,12 @@ impl Panels {
         }
     }
 
-    fn edit(&mut self, change: impl FnOnce(&mut Setup)) -> Result<(), SetupRefusal> {
+    fn edit(
+        &mut self,
+        change: impl FnOnce(&mut Setup) -> Result<(), SetupRefusal>,
+    ) -> Result<(), SetupRefusal> {
         let mut setup = self.setup.clone();
-        change(&mut setup);
+        change(&mut setup)?;
 
         self.replace(setup)
     }
@@ -294,44 +411,41 @@ impl Panels {
             self.undo.remove(0);
         }
 
-        self.undo.push(std::mem::replace(&mut self.setup, setup));
+        let replaced = self.install(setup);
+        self.undo.push(replaced);
 
         Ok(())
     }
 
     fn kept_position(&self) -> Result<Position, SetupRefusal> {
-        let panel = self.current();
-        let tab = self.active_index(panel);
-
-        if tab < self.setup.panels().at(panel).len().get() {
-            Ok(Position { panel, tab })
-        } else {
-            Err(SetupRefusal::Temporary)
-        }
-    }
-
-    fn follow(&mut self, source: &Source) {
-        if let Some(at) = self.setup.find(source) {
-            self.show(at.panel, source);
-        }
+        self.setup
+            .find(&self.here().show)
+            .ok_or(SetupRefusal::Temporary)
     }
 
     pub fn remove_tab(&mut self) -> Result<(), SetupRefusal> {
         let at = self.kept_position()?;
-        let without = self.setup.without(at).ok_or(SetupRefusal::OnlyTab)?;
 
-        self.replace(without)
+        self.replace(self.setup.without(at)?)
     }
 
     pub fn rename_tab(&mut self, name: String) -> Result<(), SetupRefusal> {
         let at = self.kept_position()?;
 
-        self.edit(|setup| setup.tab_mut(at).name = Some(name))
+        self.edit(|setup| {
+            *setup.look_mut(at)?.name = Some(name);
+
+            Ok(())
+        })
     }
 
     pub fn move_tab(&mut self, direction: Direction) -> Result<bool, SetupRefusal> {
         let at = self.kept_position()?;
-        let len = self.setup.panels().at(at.panel).len().get();
+        let len = self
+            .setup
+            .panels()
+            .get(at.panel)
+            .map_or(0, |tabs| tabs.len().get());
 
         match beside(at.tab, len, direction) {
             Some(to) => self
@@ -343,15 +457,11 @@ impl Panels {
 
     pub fn move_tab_across(&mut self, direction: Direction) -> Result<bool, SetupRefusal> {
         let at = self.kept_position()?;
-        let source = self.here().show.clone();
-        let moved = beside(at.panel, self.count(), direction)
-            .and_then(|to| self.setup.with_tab_moved(at, to));
 
-        match moved {
-            Some(setup) => {
-                self.peek = None;
-                self.replace(setup)?;
-                self.follow(&source);
+        match beside(at.panel, self.count(), direction) {
+            Some(to) => {
+                self.replace(self.setup.with_tab_moved(at, to)?)?;
+                self.clear_peek();
 
                 Ok(true)
             }
@@ -361,13 +471,15 @@ impl Panels {
 
     pub fn move_panel(&mut self, direction: Direction) -> Result<bool, SetupRefusal> {
         let at = self.kept_position()?;
-        let source = self.here().show.clone();
 
         match beside(at.panel, self.count(), direction) {
             Some(to) => {
-                self.peek = None;
-                self.edit(|setup| setup.swap_panels(at.panel, to))?;
-                self.follow(&source);
+                self.edit(|setup| {
+                    setup.swap_panels(at.panel, to);
+
+                    Ok(())
+                })?;
+                self.clear_peek();
 
                 Ok(true)
             }
@@ -375,24 +487,32 @@ impl Panels {
         }
     }
 
-    pub fn undo(&mut self) -> bool {
+    pub fn undo(&mut self) -> Result<bool, SetupRefusal> {
+        self.editable()?;
+
         match self.undo.pop() {
             Some(setup) => {
-                self.peek = None;
-                self.setup = setup;
+                self.clear_peek();
+                self.install(setup);
 
-                true
+                Ok(true)
             }
-            None => false,
+            None => Ok(false),
         }
     }
 
-    pub fn change_here(&mut self, change: impl FnOnce(&mut Tab)) -> Result<bool, SetupRefusal> {
+    pub fn change_here(&mut self, change: impl FnOnce(Look<'_>)) -> Result<bool, SetupRefusal> {
         match self.kept_position() {
-            Ok(at) => self.edit(|setup| change(setup.tab_mut(at))).map(|()| true),
+            Ok(at) => self
+                .edit(|setup| {
+                    change(setup.look_mut(at)?);
+
+                    Ok(())
+                })
+                .map(|()| true),
             Err(SetupRefusal::Temporary) => {
                 if let Some(peek) = &mut self.peek {
-                    change(&mut peek.tab);
+                    change(peek.tab.look_mut());
                 }
 
                 Ok(false)
@@ -413,6 +533,14 @@ impl Panels {
         }
     }
 
+    pub fn show_closed(&mut self, source: &Source) {
+        self.showing_closed.insert(source.clone());
+    }
+
+    pub fn hide_closed(&mut self, source: &Source) {
+        self.showing_closed.remove(source);
+    }
+
     pub fn toggle_fold(&mut self, id: &IssueId) {
         let folded = &mut self.memory_mut().folded;
 
@@ -421,14 +549,13 @@ impl Panels {
         }
     }
 
-    pub fn move_queued(&mut self, id: &IssueId, direction: Direction) {
-        let queue = &self.memory.queue;
-        let Some(at) = queue.iter().position(|issue| issue.id == *id) else {
-            return;
-        };
+    pub fn move_queued(&mut self, id: &IssueId, past: &IssueId) {
+        let position = |id: &IssueId| self.memory.queue.iter().position(|issue| issue.id == *id);
 
-        if let Some(to) = beside(at, queue.len(), direction) {
-            self.memory_mut().queue.swap(at, to);
+        if let (Some(from), Some(to)) = (position(id), position(past)) {
+            let queue = &mut self.memory_mut().queue;
+            let moving = queue.remove(from);
+            queue.insert(to, moving);
         }
     }
 }
@@ -446,6 +573,10 @@ mod tests {
 
     fn source(text: &str) -> Result<Source, SourceError> {
         Source::parse(text)
+    }
+
+    fn panels(setup: &str) -> Result<Panels, String> {
+        Ok(Panels::new(Setup::parse(setup)?, Memory::default()))
     }
 
     #[test]
@@ -488,7 +619,7 @@ mod tests {
         assert_eq!(panels.keep_peek(), Ok(true));
         assert!(!panels.is_peeking());
         assert_eq!(panels.here().show, source("ENG-12")?);
-        assert!(panels.undo());
+        assert_eq!(panels.undo(), Ok(true));
         assert_eq!(panels.setup(), &Setup::default());
 
         Ok(())
@@ -521,10 +652,248 @@ mod tests {
     }
 
     #[test]
-    fn the_only_tab_cannot_be_removed() {
-        let setup = Setup::from_panels(vec![vec![Tab::new(Source::Inbox)]]).unwrap_or_default();
-        let mut panels = Panels::new(setup, Memory::default());
+    fn the_only_tab_cannot_be_removed() -> Result<(), String> {
+        let mut panels = panels("[[panel]]\ntab = [{ show = \"inbox\" }]\n")?;
 
         assert_eq!(panels.remove_tab(), Err(SetupRefusal::OnlyTab));
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_edit_keeps_the_temporary_tab() -> Result<(), SourceError> {
+        let mut panels = Panels::default();
+        panels.adopt(Err("bad".into()));
+        panels.peek(source("ENG-1")?);
+
+        assert!(panels.add_tab(Source::Recent).is_err());
+        assert!(panels.add_panel(Source::Recent).is_err());
+        assert!(panels.is_peeking());
+
+        panels.focus(1);
+
+        assert!(panels.move_tab_across(Direction::Next).is_err());
+        assert!(panels.move_panel(Direction::Next).is_err());
+        assert!(panels.is_temporary(&source("ENG-1")?));
+
+        Ok(())
+    }
+
+    #[test]
+    fn undo_is_refused_while_the_file_cannot_be_read() {
+        let mut panels = Panels::default();
+        assert_eq!(panels.add_tab(Source::Recent), Ok(()));
+        panels.adopt(Err("bad".into()));
+
+        assert_eq!(panels.undo(), Err(SetupRefusal::Unreadable("bad".into())));
+    }
+
+    #[test]
+    fn reloading_an_unchanged_file_keeps_undo_and_the_temporary_tab() -> Result<(), SourceError> {
+        let mut panels = Panels::default();
+        assert_eq!(panels.add_tab(Source::Recent), Ok(()));
+        panels.peek(source("ENG-1")?);
+
+        panels.adopt(Ok(panels.setup().clone()));
+
+        assert!(panels.is_peeking());
+        assert_eq!(panels.undo(), Ok(true));
+        assert_eq!(panels.setup(), &Setup::default());
+
+        Ok(())
+    }
+
+    #[test]
+    fn closing_a_second_temporary_tab_returns_to_where_it_was_opened() -> Result<(), SourceError> {
+        let mut panels = Panels::default();
+        panels.peek(source("ENG-1")?);
+        panels.focus(0);
+        panels.cycle_tab(Direction::Prev);
+        let before = panels.here().clone();
+        panels.peek(source("ENG-2")?);
+
+        assert!(panels.close_peek());
+        assert_eq!(*panels.here(), before);
+
+        panels.peek(source("ENG-1")?);
+        panels.focus(2);
+        panels.peek(source("ENG-2")?);
+
+        assert!(panels.close_peek());
+        assert_eq!(panels.here().show, Source::Inbox);
+
+        Ok(())
+    }
+
+    #[test]
+    fn removing_an_earlier_panel_leaves_the_temporary_tab_in_its_own() -> Result<(), String> {
+        let mut panels = panels(
+            "[[panel]]\ntab = [{ show = \"inbox\" }]\n[[panel]]\ntab = [{ show = \"queue\" }]\n[[panel]]\ntab = [{ show = \"recent\" }]\n",
+        )?;
+        let temporary = source("ENG-1").map_err(|error| error.to_string())?;
+        panels.focus(1);
+        panels.peek(temporary.clone());
+        panels.focus(0);
+
+        assert_eq!(panels.remove_tab(), Ok(()));
+
+        let shows: Vec<&Source> = panels.tabs(0).iter().map(|tab| &tab.show).collect();
+        assert_eq!(shows, [&Source::Queue, &temporary]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn removing_the_tab_a_temporary_one_was_opened_from_keeps_it_in_the_panel(
+    ) -> Result<(), SourceError> {
+        let mut panels = Panels::default();
+        let opened_from = panels.here().show.clone();
+        panels.peek(source("ENG-1")?);
+        panels.show(&opened_from);
+
+        assert_eq!(panels.remove_tab(), Ok(()));
+        assert_eq!(panels.tabs(0).len(), 2);
+        assert!(panels.is_temporary(&source("ENG-1")?));
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_temporary_tab_outlives_the_panel_it_was_opened_from() -> Result<(), String> {
+        let mut panels = panels(
+            "[[panel]]\ntab = [{ show = \"inbox\" }]\n[[panel]]\ntab = [{ show = \"queue\" }]\n",
+        )?;
+        let temporary = source("ENG-1").map_err(|error| error.to_string())?;
+        panels.peek(temporary.clone());
+        panels.show(&Source::Inbox);
+
+        assert_eq!(panels.remove_tab(), Ok(()));
+        assert_eq!(panels.here().show, temporary);
+        assert!(panels.close_peek());
+        assert_eq!(panels.here().show, Source::Queue);
+
+        Ok(())
+    }
+
+    #[test]
+    fn undoing_a_panel_move_stays_on_the_same_tab() {
+        let mut panels = Panels::default();
+        let here = panels.here().show.clone();
+
+        assert_eq!(panels.move_panel(Direction::Next), Ok(true));
+        assert_eq!(panels.undo(), Ok(true));
+        assert_eq!(panels.here().show, here);
+    }
+
+    #[test]
+    fn undoing_a_tab_moved_to_another_panel_stays_on_it() -> Result<(), String> {
+        let mut panels = panels(
+            "[[panel]]\ntab = [{ show = \"inbox\" }, { show = \"recent\" }]\n[[panel]]\ntab = [{ show = \"queue\" }]\n",
+        )?;
+        panels.show(&Source::Recent);
+
+        assert_eq!(panels.move_tab_across(Direction::Next), Ok(true));
+        assert_eq!(panels.undo(), Ok(true));
+        assert_eq!(panels.here().show, Source::Recent);
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_reload_that_joins_two_panels_stays_on_the_same_tab() -> Result<(), String> {
+        let mut panels = panels(
+            "[[panel]]\ntab = [{ show = \"inbox\" }]\n[[panel]]\ntab = [{ show = \"queue\" }]\n",
+        )?;
+        panels.show(&Source::Inbox);
+        panels.show(&Source::Queue);
+
+        panels.adopt(Setup::parse(
+            "[[panel]]\ntab = [{ show = \"inbox\" }, { show = \"queue\" }]\n",
+        ));
+
+        assert_eq!(panels.here().show, Source::Queue);
+        assert_eq!(panels.active_index(0), 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_restored_memory_opens_on_the_tab_it_was_left_on() -> Result<(), String> {
+        let setup = "[[panel]]\ntab = [{ show = \"inbox\" }]\n[[panel]]\ntab = [{ show = \"team:eng\" }, { show = \"recent\" }]\n";
+        let mut left = panels(setup)?;
+        left.show(&Source::Recent);
+        left.show(&Source::Inbox);
+        let text = left.memory().to_text()?;
+        let read = Memory::parse(&text).map_err(|error| error.to_string())?;
+
+        let mut panels = Panels::default();
+        panels.restore(Setup::parse(setup), read.memory, Timestamp::from_epoch(0));
+
+        assert_eq!(panels.here().show, Source::Inbox);
+        assert_eq!(panels.active_index(1), 1);
+        assert!(panels.unsaved_memory().is_none());
+
+        Ok(())
+    }
+
+    #[test]
+    fn an_unreadable_setup_does_not_cost_the_memory() -> Result<(), SourceError> {
+        let mine = source("team:eng")?;
+        let place = Place {
+            row: RowKey::Issue(IssueId::from_raw("x")),
+            index: 3,
+        };
+        let mut memory = Memory::default();
+        memory.places.insert(mine.clone(), place.clone());
+
+        let mut panels = Panels::default();
+        panels.restore(Err("bad".into()), memory, Timestamp::from_epoch(0));
+
+        assert_eq!(panels.memory().places.get(&mine), Some(&place));
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_save_is_kept_and_retried_after_a_while() {
+        let mut panels = Panels::default();
+        let now = Timestamp::from_epoch(1_000);
+        let later = Timestamp::from_epoch(1_000 + RETRY_AFTER);
+        panels.focus(1);
+        assert!(panels.memory_is_due(now));
+
+        panels.memory_not_saved(now);
+        panels.focus(2);
+
+        assert!(!panels.memory_is_due(now));
+        assert!(panels.unsaved_memory().is_some());
+        assert!(panels.memory_is_due(later));
+
+        panels.memory_saved(None);
+        assert!(panels.unsaved_memory().is_none());
+    }
+
+    #[test]
+    fn removing_a_tab_goes_to_the_last_one_visited_beside_it_or_else_the_next_panel(
+    ) -> Result<(), String> {
+        let setup = "[[panel]]\ntab = [{ show = \"inbox\" }, { show = \"recent\" }, { show = \"queue\" }]\n[[panel]]\ntab = [{ show = \"team:eng\" }]\n[[panel]]\ntab = [{ show = \"team:ops\" }]\n";
+
+        for (visited, focused) in [
+            (["team:eng", "queue", "inbox"].as_slice(), "queue"),
+            (&["queue"], "inbox"),
+            (&["queue", "team:ops", "inbox", "team:eng"], "team:ops"),
+            (&["team:ops"], "team:eng"),
+        ] {
+            let mut panels = panels(setup)?;
+
+            for text in visited {
+                panels.show(&source(text).map_err(|error| error.to_string())?);
+            }
+
+            assert_eq!(panels.remove_tab(), Ok(()));
+            assert_eq!(panels.here().show.to_string(), focused, "after {visited:?}");
+        }
+
+        Ok(())
     }
 }

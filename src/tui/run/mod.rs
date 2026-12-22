@@ -4,7 +4,7 @@ mod session;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use crossterm::event::{
     DisableFocusChange, EnableFocusChange, Event as CrosstermEvent, EventStream, KeyEventKind,
 };
@@ -12,14 +12,14 @@ use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterA
 use futures::StreamExt;
 use ratatui::{backend::CrosstermBackend, Terminal};
 use session::{
-    add_account, begin_login, dispatch_check, forget_account, reconnect, refresh_token,
-    startup_connection, switch_workspace,
+    add_account, begin_login, dispatch_check, forget_account, persist_accounts, reconnect,
+    refresh_token, startup_connection, switch_workspace,
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::Semaphore;
 
 use crate::api::{Credential, ImageUrl, LinearApi, Timestamp};
-use crate::store::StateDir;
+use crate::store::{MemoryFile, MemoryNotSaved, MemoryStore, SavedMemory, SetupFile, StateDir};
 use crate::tui::accounts::{self, AccountOrigin};
 use crate::tui::app::App;
 use crate::tui::event::{Event, Generation, Lane, Redraw};
@@ -48,6 +48,36 @@ type Tx = UnboundedSender<(Lane, Message)>;
 struct Connection {
     api: Arc<dyn LinearApi>,
     namespace: String,
+    setup: SetupFile,
+    memory: MemoryStore,
+}
+
+impl Connection {
+    fn open(app: &mut App, state: &StateDir, api: Arc<dyn LinearApi>, namespace: String) -> Self {
+        let (setup_file, setup) = SetupFile::open(state, &namespace);
+        let opened = MemoryFile::open(state, &namespace);
+        let unreadable = setup.as_ref().err().cloned();
+        app.workspace.panels.restore(setup, opened.memory, app.now);
+
+        if let Some(cache) = crate::store::load_feeds(state, &namespace) {
+            update::restore_feeds(app, cache);
+        }
+
+        if let Some(complaint) = opened.complaint {
+            panels::report_forgotten(app, complaint);
+        }
+
+        if let Some(complaint) = unreadable {
+            panels::report_unreadable(app, complaint);
+        }
+
+        Self {
+            api,
+            namespace,
+            setup: setup_file,
+            memory: opened.store,
+        }
+    }
 }
 
 struct Runtime {
@@ -91,7 +121,7 @@ pub async fn run(
     let conn = match bootstrap {
         Bootstrap::CommandLine(_) => None,
         Bootstrap::Saved | Bootstrap::FirstRun { .. } => {
-            startup_connection(app, &loaded, &make_client)
+            startup_connection(app, &loaded, &state, &make_client)
         }
     };
 
@@ -115,9 +145,7 @@ pub async fn run(
                 AccountOrigin::CommandLine,
             );
         }
-        (Some(conn), Bootstrap::Saved | Bootstrap::FirstRun { .. }) => {
-            restore_workspace(app, &rt.state, &conn.namespace);
-
+        (Some(_), Bootstrap::Saved | Bootstrap::FirstRun { .. }) => {
             for effect in update::initial_commands(app) {
                 run_effect(&mut rt, effect);
             }
@@ -137,9 +165,12 @@ pub async fn run(
     let outcome = watch(terminal, app, &mut rt, &mut rx).await;
     let _ = crossterm::execute!(terminal.backend_mut(), DisableFocusChange);
 
-    save_memory(app, &rt);
+    let saved = save_memory(app, &mut rt).map_err(|error| anyhow!(error));
 
-    outcome
+    match (outcome, saved) {
+        (Err(stopped), Err(unsaved)) => Err(stopped.context(unsaved)),
+        (outcome, saved) => outcome.and(saved),
+    }
 }
 
 async fn watch(
@@ -164,6 +195,7 @@ async fn watch(
                 let redraw = update::tick(app, now);
                 let commands = app.maybe_refresh_token();
                 let due = update::due(app);
+                save_due_memory(app, rt);
 
                 if commands.is_empty() && due.is_empty() && redraw == Redraw::Skipped {
                     continue;
@@ -204,24 +236,45 @@ async fn watch(
     Ok(())
 }
 
-fn restore_workspace(app: &mut App, state: &StateDir, namespace: &str) {
-    let setup = crate::store::load_setup(state, namespace);
-    let complaint = setup.as_ref().err().cloned();
-    let memory = crate::store::load_memory(state, namespace);
-    app.workspace.panels.restore(setup, memory, app.now);
+fn save_memory(app: &mut App, rt: &mut Runtime) -> Result<(), String> {
+    let panels = &mut app.workspace.panels;
 
-    if let Some(cache) = crate::store::load_feeds(state, namespace) {
-        update::restore_feeds(app, cache);
-    }
+    let (Some(conn), Some(memory)) = (&mut rt.conn, panels.unsaved_memory()) else {
+        return Ok(());
+    };
+    let MemoryStore::Writable(file) = &mut conn.memory else {
+        return Ok(());
+    };
 
-    if let Some(complaint) = complaint {
-        panels::report_unreadable(app, complaint);
-    }
+    let reason = match file.save(memory) {
+        Ok(SavedMemory { merged, complaint }) => {
+            panels.memory_saved(merged);
+
+            if let Some(complaint) = complaint {
+                panels::report_forgotten(app, complaint);
+            }
+
+            return Ok(());
+        }
+        Err(MemoryNotSaved::Failed(reason)) => reason,
+        Err(MemoryNotSaved::Blocked(reason)) => {
+            conn.memory = MemoryStore::Blocked;
+
+            reason
+        }
+    };
+    panels.memory_not_saved(app.now);
+
+    Err(format!("Your queue and places couldn't be saved: {reason}"))
 }
 
-fn save_memory(app: &mut App, rt: &Runtime) {
-    if let (Some(conn), Some(memory)) = (&rt.conn, app.workspace.panels.take_unsaved()) {
-        let _ = crate::store::save_memory(&rt.state, &conn.namespace, &memory);
+fn save_due_memory(app: &mut App, rt: &mut Runtime) {
+    if !update::memory_is_due(app) {
+        return;
+    }
+
+    if let Err(error) = save_memory(app, rt) {
+        let _ = rt.tx.send((Lane::Host, ephemeral_failure(error)));
     }
 }
 
@@ -230,16 +283,14 @@ fn edit_setup(
     app: &mut App,
     rt: &mut Runtime,
 ) -> Result<()> {
-    let Some(namespace) = rt.conn.as_ref().map(|conn| conn.namespace.clone()) else {
+    let Some(conn) = &mut rt.conn else {
         settle_disconnected_store(rt);
         return Ok(());
     };
-    let path = rt.state.setup(&namespace);
+    let file = &mut conn.setup;
 
-    if !path.exists() {
-        let setup = app.workspace.panels.setup();
-
-        if let Err(error) = crate::store::save_setup(&rt.state, &namespace, setup) {
+    if !file.path().exists() {
+        if let Err(error) = file.save(app.workspace.panels.setup()) {
             let _ = rt.tx.send((Lane::Host, ephemeral_failure(error)));
             return Ok(());
         }
@@ -247,7 +298,7 @@ fn edit_setup(
 
     crossterm::execute!(terminal.backend_mut(), DisableFocusChange)?;
     ratatui::restore();
-    let edited = rt.platform.edit(&path);
+    let edited = rt.platform.edit(file.path());
     crossterm::terminal::enable_raw_mode()?;
     crossterm::execute!(
         terminal.backend_mut(),
@@ -264,8 +315,7 @@ fn edit_setup(
         return Ok(());
     }
 
-    let setup = crate::store::load_setup(&rt.state, &namespace);
-    let commands = panels::reload_setup(app, setup);
+    let commands = panels::reload_setup(app, file.reload());
     app.follow_selection();
     run_commands(rt, app, commands.into());
 
@@ -321,10 +371,14 @@ fn run_effect(rt: &mut Runtime, effect: Effect) {
             Some(conn) => dispatch_api(conn, rt.lane(), &rt.tx, command),
             None => settle_offline(rt, &command),
         },
-        Effect::Store(command) => match &rt.conn {
-            Some(conn) => dispatch_store(&rt.state, &conn.namespace, &rt.tx, rt.lane(), command),
-            None => settle_disconnected_store(rt),
-        },
+        Effect::Store(command) => {
+            let lane = rt.lane();
+
+            match &mut rt.conn {
+                Some(conn) => dispatch_store(&rt.state, conn, &rt.tx, lane, command),
+                None => settle_disconnected_store(rt),
+            }
+        }
         Effect::Platform(command) => dispatch_platform(rt.platform, &rt.tx, command),
         Effect::Image(command) => dispatch_image(rt, command),
         Effect::CheckAccount(account) => dispatch_check(rt, *account),
@@ -340,6 +394,10 @@ fn settle_disconnected_store(rt: &Runtime) {
 fn run_runtime(rt: &mut Runtime, app: &mut App, command: RuntimeCommand) {
     match command {
         RuntimeCommand::SwitchWorkspace(account) => switch_workspace(rt, app, *account),
+        RuntimeCommand::OpenAddedWorkspace(account) => {
+            persist_accounts(&rt.state, app);
+            switch_workspace(rt, app, *account);
+        }
         RuntimeCommand::AddAccount { credential, origin } => add_account(rt, credential, origin),
         RuntimeCommand::ForgetAccount {
             account,
@@ -396,50 +454,47 @@ fn dispatch_api(conn: &Connection, lane: Lane, tx: &Tx, command: ApiCommand) {
     });
 }
 
-fn dispatch_store(state: &StateDir, namespace: &str, tx: &Tx, lane: Lane, command: StoreCommand) {
-    let saved = match &command {
-        StoreCommand::SaveSetup(setup) => crate::store::save_setup(state, namespace, setup),
-        StoreCommand::SaveMemory(memory) => crate::store::save_memory(state, namespace, memory),
-        _ => return dispatch_slow_store(state, namespace, tx, lane, command),
-    };
-
-    if let Err(error) = saved {
-        let _ = tx.send((lane, ephemeral_failure(error)));
-    }
-}
-
-fn dispatch_slow_store(
+fn dispatch_store(
     state: &StateDir,
-    namespace: &str,
+    conn: &mut Connection,
     tx: &Tx,
     lane: Lane,
     command: StoreCommand,
 ) {
-    let tx = tx.clone();
     let state = state.clone();
-    let namespace = namespace.to_string();
+    let namespace = conn.namespace.clone();
+
+    match command {
+        StoreCommand::SaveSetup(setup) => {
+            if let Err(error) = conn.setup.save(&setup) {
+                let _ = tx.send((lane, ephemeral_failure(error)));
+            }
+        }
+        StoreCommand::SaveFeeds(cache) => in_background(tx, lane, move || {
+            crate::store::save_feeds(&state, &namespace, &cache);
+            None
+        }),
+        StoreCommand::LoadRecent => in_background(tx, lane, move || {
+            Some(Message::RecentLoaded(crate::store::load_recent(
+                &state, &namespace,
+            )))
+        }),
+        StoreCommand::SaveRecent(issues) => in_background(tx, lane, move || {
+            crate::store::save_recent(&state, &namespace, &issues);
+            None
+        }),
+        StoreCommand::ClearRecent => in_background(tx, lane, move || {
+            crate::store::save_recent(&state, &namespace, &[]);
+            Some(Message::RecentCleared)
+        }),
+    }
+}
+
+fn in_background(tx: &Tx, lane: Lane, work: impl FnOnce() -> Option<Message> + Send + 'static) {
+    let tx = tx.clone();
 
     tokio::spawn(async move {
-        let message: Option<Message> = match command {
-            StoreCommand::SaveFeeds(cache) => {
-                crate::store::save_feeds(&state, &namespace, &cache);
-                None
-            }
-            StoreCommand::LoadRecent => Some(Message::RecentLoaded(crate::store::load_recent(
-                &state, &namespace,
-            ))),
-            StoreCommand::SaveRecent(issues) => {
-                crate::store::save_recent(&state, &namespace, &issues);
-                None
-            }
-            StoreCommand::ClearRecent => {
-                crate::store::save_recent(&state, &namespace, &[]);
-                Some(Message::RecentCleared)
-            }
-            StoreCommand::SaveSetup(_) | StoreCommand::SaveMemory(_) => None,
-        };
-
-        if let Some(message) = message {
+        if let Some(message) = work() {
             let _ = tx.send((lane, message));
         }
     });
@@ -595,12 +650,28 @@ mod tests {
     fn connected_runtime(namespace: &str) -> TestResult<Harness> {
         let (mut rt, rx, dir) = offline_runtime()?;
 
-        rt.conn = Some(Connection {
-            api: Arc::new(FixtureClient::sample()),
-            namespace: namespace.to_string(),
-        });
+        rt.conn = Some(Connection::open(
+            &mut App::new(),
+            &rt.state,
+            Arc::new(FixtureClient::sample()),
+            namespace.to_string(),
+        ));
 
         Ok((rt, rx, dir))
+    }
+
+    fn store_memory(
+        state: &StateDir,
+        account: &Account,
+        memory: &crate::tui::panels::Memory,
+    ) -> TestResult {
+        match MemoryFile::open(state, &account.namespace()).store {
+            MemoryStore::Writable(mut file) => file
+                .save(memory)
+                .map(|_| ())
+                .map_err(|error| format!("{error:?}").into()),
+            MemoryStore::Blocked => Err("the memory is blocked".into()),
+        }
     }
 
     fn account(workspace_key: &str) -> Account {
@@ -824,6 +895,303 @@ mod tests {
             "the previous workspace's rows must not survive the switch"
         );
         assert_eq!(app.session.active_workspace(), Some("b"));
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_memory_that_cannot_be_saved_is_reported_and_keeps_the_workspace_open() -> TestResult
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let outgoing = account("outgoing");
+        let (mut rt, mut rx, dir) = connected_runtime(&outgoing.namespace())?;
+        let mut app = App::new();
+        app.session.upsert_account(outgoing.clone());
+        app.session.upsert_account(account("incoming"));
+        assert!(app.session.activate("outgoing"));
+        app.workspace
+            .panels
+            .memory_mut()
+            .queue
+            .push(issue("queued"));
+
+        let allow =
+            |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode));
+
+        allow(0o500)?;
+        save_due_memory(&mut app, &mut rt);
+        save_due_memory(&mut app, &mut rt);
+        switch_workspace(&mut rt, &mut app, account("incoming"));
+        allow(0o700)?;
+
+        for _ in ["the save", "the switch"] {
+            assert!(matches!(
+                rx.try_recv(),
+                Ok((
+                    Lane::Host,
+                    Message::Failed {
+                        target: FailureTarget::Ephemeral,
+                        ..
+                    }
+                ))
+            ));
+        }
+        assert!(
+            rx.try_recv().is_err(),
+            "a failed save waits before retrying"
+        );
+        assert_eq!(app.session.active_workspace(), Some("outgoing"));
+        assert_eq!(app.workspace.panels.memory().queue.len(), 1);
+
+        switch_workspace(&mut rt, &mut app, account("incoming"));
+
+        assert_eq!(app.session.active_workspace(), Some("incoming"));
+        let kept = MemoryFile::open(&rt.state, &outgoing.namespace()).memory;
+        assert_eq!(kept.queue.len(), 1);
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_switch_says_so_once_and_the_login_just_added_is_kept() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+
+        let outgoing = account("outgoing");
+        let (mut rt, mut rx, dir) = connected_runtime(&outgoing.namespace())?;
+        let mut app = App::new();
+        app.session.upsert_account(outgoing.clone());
+        assert!(app.session.activate("outgoing"));
+        app.workspace.panels.focus(1);
+        let memory = dir
+            .path()
+            .join(format!("memory-{}.json", outgoing.namespace()));
+        std::fs::write(&memory, "{}")?;
+        let allow = |mode| std::fs::set_permissions(&memory, std::fs::Permissions::from_mode(mode));
+        allow(0o000)?;
+
+        let added = Message::AccountAdded {
+            account: Box::new(account("incoming")),
+            origin: AccountOrigin::Saved,
+        };
+        deliver(&mut rt, &mut app, Lane::Host, added);
+
+        assert_eq!(app.session.active_workspace(), Some("outgoing"));
+        assert_eq!(
+            crate::store::load_accounts(&rt.state).accounts,
+            app.session.saved_accounts()
+        );
+        let (_, refusal) = rx.try_recv()?;
+        assert!(
+            format!("{refusal:?}").contains("switch again to leave without saving"),
+            "got {refusal:?}"
+        );
+
+        switch_workspace(&mut rt, &mut app, account("incoming"));
+        allow(0o600)?;
+
+        assert_eq!(app.session.active_workspace(), Some("incoming"));
+        assert_eq!(std::fs::read_to_string(&memory)?, "{}");
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_blocked_memory_is_reported_at_open_and_never_holds_up_a_switch() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+
+        let outgoing = account("outgoing");
+        let (mut rt, mut rx, dir) = offline_runtime()?;
+        let mut app = App::new();
+        app.session.upsert_account(outgoing.clone());
+        app.session.upsert_account(account("incoming"));
+        let memory = dir
+            .path()
+            .join(format!("memory-{}.json", outgoing.namespace()));
+        std::fs::write(&memory, "bad")?;
+        let allow =
+            |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode));
+
+        allow(0o500)?;
+        switch_workspace(&mut rt, &mut app, outgoing);
+        allow(0o700)?;
+        assert!(app
+            .ui
+            .status
+            .as_ref()
+            .is_some_and(super::super::status::Status::is_error));
+
+        app.workspace.panels.focus(1);
+        save_due_memory(&mut app, &mut rt);
+        assert_eq!(save_memory(&mut app, &mut rt), Ok(()));
+        switch_workspace(&mut rt, &mut app, account("incoming"));
+
+        assert_eq!(app.session.active_workspace(), Some("incoming"));
+        assert_eq!(std::fs::read_to_string(&memory)?, "bad");
+        while let Ok((_, message)) = rx.try_recv() {
+            assert!(
+                !format!("{message:?}").contains("couldn't be saved"),
+                "got {message:?}"
+            );
+        }
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn each_run_of_failed_saves_warns_once_before_leaving() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+
+        let outgoing = account("outgoing");
+        let (mut rt, mut rx, dir) = connected_runtime(&outgoing.namespace())?;
+        let mut app = App::new();
+        app.session.upsert_account(outgoing.clone());
+        app.session.upsert_account(account("incoming"));
+        assert!(app.session.activate("outgoing"));
+        let path = dir.path().to_path_buf();
+        let allow = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
+
+        for time in ["first", "second"] {
+            app.workspace.panels.focus(1);
+            allow(0o500)?;
+            switch_workspace(&mut rt, &mut app, account("incoming"));
+            allow(0o700)?;
+
+            assert_eq!(app.session.active_workspace(), Some("outgoing"), "{time}");
+            let (_, warning) = rx.try_recv()?;
+            assert!(
+                format!("{warning:?}").contains("switch again to leave without saving"),
+                "got {warning:?}"
+            );
+            assert_eq!(save_memory(&mut app, &mut rt), Ok(()));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_memory_blocked_while_running_is_not_tried_again() -> TestResult {
+        let workspace = account("ws");
+        let (mut rt, _rx, dir) = connected_runtime(&workspace.namespace())?;
+        let mut app = App::new();
+        let memory = dir
+            .path()
+            .join(format!("memory-{}.json", workspace.namespace()));
+        std::fs::write(&memory, r#"{"version":99}"#)?;
+        app.workspace.panels.focus(1);
+
+        assert!(save_memory(&mut app, &mut rt).is_err());
+        assert_eq!(save_memory(&mut app, &mut rt), Ok(()));
+        assert_eq!(std::fs::read_to_string(&memory)?, r#"{"version":99}"#);
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_memory_set_aside_while_running_is_reported() -> TestResult {
+        let workspace = account("ws");
+        let (mut rt, _rx, dir) = connected_runtime(&workspace.namespace())?;
+        let mut app = App::new();
+        let memory = dir
+            .path()
+            .join(format!("memory-{}.json", workspace.namespace()));
+        std::fs::write(memory, "not json")?;
+        app.workspace.panels.focus(1);
+
+        assert_eq!(save_memory(&mut app, &mut rt), Ok(()));
+        assert!(app
+            .ui
+            .status
+            .as_ref()
+            .is_some_and(super::super::status::Status::is_error));
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_queue_change_from_another_app_reaches_the_running_one() -> TestResult {
+        let workspace = account("ws");
+        let (mut rt, _rx, _dir) = connected_runtime(&workspace.namespace())?;
+        let mut app = App::new();
+        let mut theirs = crate::tui::panels::Memory::default();
+        theirs.queue.push(issue("theirs"));
+        store_memory(&rt.state, &workspace, &theirs)?;
+
+        app.workspace.panels.memory_mut().queue.push(issue("ours"));
+        assert_eq!(save_memory(&mut app, &mut rt), Ok(()));
+
+        assert_eq!(
+            app.workspace.panels.memory().queue,
+            [issue("theirs"), issue("ours")]
+        );
+        assert!(app.workspace.panels.unsaved_memory().is_none());
+
+        Ok(())
+    }
+
+    #[test]
+    fn without_a_connection_no_memory_is_saved_and_nothing_fails() -> TestResult {
+        let (mut rt, mut rx, dir) = offline_runtime()?;
+        let mut app = App::new();
+        app.workspace.panels.focus(1);
+
+        save_due_memory(&mut app, &mut rt);
+
+        assert!(rx.try_recv().is_err());
+        assert!(app.workspace.panels.unsaved_memory().is_some());
+        assert!(std::fs::read_dir(dir.path())?.next().is_none());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reconnecting_without_a_connection_reads_the_files_before_writing_them() -> TestResult {
+        let workspace = account("ws");
+        let (mut rt, _rx, _dir) = offline_runtime()?;
+        let mut stored = crate::tui::panels::Memory::default();
+        stored.queue.push(issue("queued"));
+        store_memory(&rt.state, &workspace, &stored)?;
+
+        let mut app = App::new();
+        app.session.upsert_account(workspace);
+        assert!(app.session.activate("ws"));
+        app.workspace.panels.focus(1);
+
+        reconnect(&mut rt, &mut app);
+
+        assert_eq!(app.workspace.panels.memory().queue.len(), 1);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_still_knows_what_the_setup_file_last_said() -> TestResult {
+        let workspace = account("ws");
+        let (mut rt, mut rx, _dir) = connected_runtime(&workspace.namespace())?;
+        let mut app = App::new();
+        app.session.upsert_account(workspace);
+        assert!(app.session.activate("ws"));
+        let save = || Effect::Store(StoreCommand::SaveSetup(crate::tui::panels::Setup::default()));
+
+        run_effect(&mut rt, save());
+        let path = rt
+            .conn
+            .as_ref()
+            .map(|conn| conn.setup.path().to_path_buf())
+            .ok_or("a connection")?;
+        std::fs::write(&path, "[[panel]]\ntab = [{ show = \"inbox\" }]\n")?;
+        let edited = std::fs::read_to_string(&path)?;
+
+        reconnect(&mut rt, &mut app);
+        run_effect(&mut rt, save());
+
+        assert_eq!(std::fs::read_to_string(&path)?, edited);
+        assert!(std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|(_, message)| matches!(message, Message::Failed { .. })));
 
         Ok(())
     }

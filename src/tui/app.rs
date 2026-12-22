@@ -4,7 +4,7 @@ use super::comments::{conversation_order, Editor};
 use super::focus::{scrolled, Direction, Edge, Face, Focus, Scroll};
 use super::message::{Commands, RuntimeCommand};
 use super::overlay::{Confirm, Input, Overlay, Prefix};
-use super::panels::{listing, Listing, Place, Row, RowKey, Source, Tab};
+use super::panels::{listing, Listing, Place, Row, Source, Tab};
 use super::problems::{Problems, ProblemsView};
 use super::render::image::DrawnImage;
 use super::render::Drawn;
@@ -477,14 +477,13 @@ impl App {
         let Some(index) = listing.locate(&self.workspace.panels, &source) else {
             return;
         };
-        let Some(row) = listing.key_at(index) else {
+        let Some(place) = listing.place_at(index) else {
             return;
         };
         let viewed = match listing.rows.get(index) {
             Some(Row::Issue(row)) => Some(row.issue.id.clone()),
             _ => None,
         };
-        let place = Place { row, index };
 
         if self.workspace.panels.memory().places.get(&source) != Some(&place) {
             self.workspace
@@ -605,18 +604,18 @@ impl App {
         }
     }
 
-    pub fn put_cursor(&mut self, source: &Source, row: RowKey, index: usize) {
+    pub(crate) fn put_cursor(&mut self, source: &Source, place: Place) {
         self.workspace
             .panels
             .memory_mut()
             .places
-            .insert(source.clone(), Place { row, index });
+            .insert(source.clone(), place);
     }
 
     fn select_row(&mut self, index: usize) {
-        if let Some(key) = self.listing().key_at(index) {
+        if let Some(place) = self.listing().place_at(index) {
             let source = self.here().show.clone();
-            self.put_cursor(&source, key, index);
+            self.put_cursor(&source, place);
         }
     }
 

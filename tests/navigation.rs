@@ -1,12 +1,15 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use linear_tui::api::fixture::FixtureClient;
-use linear_tui::api::{Credential, IssueId, IssueSummary, Page, Timestamp};
+use linear_tui::api::{
+    Credential, Cursor, IssueId, IssueSummary, Page, ParentIssue, Priority, SortBy, StateType,
+    Timestamp, WorkflowState,
+};
 use linear_tui::store::Account;
 use linear_tui::tui::app::App;
 use linear_tui::tui::feed::FeedRequest;
 use linear_tui::tui::focus::{Face, Focus};
 use linear_tui::tui::message::{Commands, Effect, FeedPayload, Message, StoreCommand};
-use linear_tui::tui::panels::Source;
+use linear_tui::tui::panels::{arrivals, unseen, Memory, Panels, RowKey, Setup, Source};
 use linear_tui::tui::render_to_string;
 use linear_tui::tui::run::settle;
 use linear_tui::tui::status::Status;
@@ -357,4 +360,394 @@ fn saves_setup(driver: &Driver) -> bool {
         .stored
         .iter()
         .any(|command| matches!(command, StoreCommand::SaveSetup(_)))
+}
+
+const ASSIGNED: &str = "[[panel]]\ntab = [{ show = \"assignee:me\" }]\n";
+
+fn app_with(setup: &str) -> TestResult<App> {
+    let mut app = App::new();
+    app.now = Timestamp::from("2026-07-16T21:00:00Z");
+    app.workspace.panels = Panels::new(Setup::parse(setup)?, Memory::default());
+
+    Ok(app)
+}
+
+fn issue(number: u32) -> IssueSummary {
+    IssueSummary {
+        id: IssueId::from_raw(format!("i{number}")),
+        identifier: format!("ENG-{number}"),
+        title: None,
+        state: WorkflowState {
+            name: "Todo".into(),
+            state_type: StateType::Unstarted,
+        },
+        priority: Default::default(),
+        assignee: None,
+        labels: Vec::new(),
+        url: String::new(),
+        branch_name: String::new(),
+        team_id: Default::default(),
+        updated_at: Default::default(),
+        parent: None,
+    }
+}
+
+fn child_of(parent: &IssueSummary, number: u32) -> IssueSummary {
+    IssueSummary {
+        parent: Some(ParentIssue {
+            id: parent.id.clone(),
+            identifier: parent.identifier.clone(),
+            title: None,
+        }),
+        ..issue(number)
+    }
+}
+
+fn finished(issue: IssueSummary) -> IssueSummary {
+    IssueSummary {
+        state: WorkflowState {
+            name: "Done".into(),
+            state_type: StateType::Completed,
+        },
+        ..issue
+    }
+}
+
+fn load(
+    app: &mut App,
+    request: FeedRequest,
+    items: Vec<IssueSummary>,
+    next: Option<&str>,
+) -> TestResult {
+    let key = app
+        .workspace
+        .feed_key(&app.here().show)
+        .ok_or("a feed here")?;
+    app.workspace.feeds.get_or_default(&key).begin(&request);
+    let page = Page {
+        items,
+        next: next.map(|cursor| Cursor(cursor.into())),
+    };
+
+    apply(
+        app,
+        Message::FeedLoaded {
+            request,
+            feed: FeedPayload::for_key(key, page),
+        },
+    );
+
+    Ok(())
+}
+
+fn press(app: &mut App, key: char) {
+    handle_key(app, KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+}
+
+fn unseen_here(app: &App) -> usize {
+    unseen(&app.workspace, &app.here().show)
+}
+
+fn selected(app: &App) -> Option<&str> {
+    app.selected_issue().map(|issue| issue.identifier.as_str())
+}
+
+#[test]
+fn a_later_page_holds_nothing_new() -> TestResult {
+    let mut app = app_with(ASSIGNED)?;
+    load(
+        &mut app,
+        FeedRequest::Refresh,
+        vec![issue(1), issue(2)],
+        Some("c1"),
+    )?;
+    load(
+        &mut app,
+        FeedRequest::Refresh,
+        vec![issue(9), issue(1), issue(2)],
+        Some("c1"),
+    )?;
+
+    let more = FeedRequest::LoadMore {
+        after: Cursor("c1".into()),
+    };
+    load(&mut app, more, vec![issue(3), issue(4)], None)?;
+
+    assert_eq!(unseen_here(&app), 1, "only the arrival on the first page");
+
+    Ok(())
+}
+
+#[test]
+fn an_arrival_in_a_tab_with_more_pages_is_new() -> TestResult {
+    let mut app = app_with(ASSIGNED)?;
+    load(
+        &mut app,
+        FeedRequest::Refresh,
+        vec![issue(1), issue(2)],
+        Some("c1"),
+    )?;
+    load(
+        &mut app,
+        FeedRequest::Refresh,
+        vec![issue(9), issue(1), issue(2)],
+        Some("c1"),
+    )?;
+
+    assert_eq!(unseen_here(&app), 1);
+
+    Ok(())
+}
+
+#[test]
+fn a_ticket_that_moved_up_because_others_left_is_not_new() -> TestResult {
+    for next in [Some("c1"), None] {
+        let mut app = app_with(ASSIGNED)?;
+        load(
+            &mut app,
+            FeedRequest::Refresh,
+            vec![issue(1), issue(2)],
+            Some("c1"),
+        )?;
+        load(
+            &mut app,
+            FeedRequest::Refresh,
+            vec![issue(2), issue(3)],
+            next,
+        )?;
+
+        assert_eq!(unseen_here(&app), 0, "next page {next:?}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn a_month_away_does_not_make_everything_new() -> TestResult {
+    let mut app = app_with(ASSIGNED)?;
+    let items = vec![issue(1), issue(2), issue(3)];
+    load(&mut app, FeedRequest::Refresh, items.clone(), None)?;
+
+    let memory = app.workspace.panels.memory().clone();
+    app.now = Timestamp::from("2026-08-30T09:00:00Z");
+    app.workspace
+        .panels
+        .restore(Setup::parse(ASSIGNED), memory, app.now);
+    load(&mut app, FeedRequest::Refresh, items, None)?;
+
+    assert_eq!(unseen_here(&app), 0);
+
+    Ok(())
+}
+
+#[test]
+fn a_goes_to_an_arrival_under_a_folded_ticket() -> TestResult {
+    let mut app = app_with("[[panel]]\ntab = [{ show = \"ENG-1\" }]\n")?;
+    let parent = issue(2);
+    let nested = child_of(&parent, 3);
+    let before = vec![parent.clone(), nested.clone(), child_of(&nested, 4)];
+    load(&mut app, FeedRequest::Refresh, before.clone(), None)?;
+
+    press(&mut app, 'j');
+    press(&mut app, '-');
+    press(&mut app, 'k');
+    press(&mut app, '-');
+    assert_eq!(app.listing().rows.len(), 1);
+
+    let mut after = before;
+    after.push(child_of(&nested, 5));
+    load(&mut app, FeedRequest::Refresh, after, None)?;
+    assert_eq!(arrivals(&app.workspace).len(), 1);
+
+    press(&mut app, 'a');
+
+    assert_eq!(selected(&app), Some("ENG-5"));
+    assert!(arrivals(&app.workspace).is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn a_goes_to_an_arrival_whose_parent_is_hidden_as_finished() -> TestResult {
+    let mut app = app_with("[[panel]]\ntab = [{ show = \"ENG-1\" }]\n")?;
+    let parent = finished(issue(2));
+    let arrival = child_of(&parent, 3);
+    let done = finished(child_of(&arrival, 4));
+    load(
+        &mut app,
+        FeedRequest::Refresh,
+        vec![issue(6), parent.clone(), done.clone()],
+        None,
+    )?;
+    load(
+        &mut app,
+        FeedRequest::Refresh,
+        vec![issue(6), parent, arrival, done],
+        None,
+    )?;
+    assert_eq!(arrivals(&app.workspace).len(), 1);
+
+    press(&mut app, 'a');
+
+    assert_eq!(selected(&app), Some("ENG-3"));
+
+    Ok(())
+}
+
+#[test]
+fn a_leaves_a_tab_as_it_was_when_the_arrival_is_too_deep_to_show() -> TestResult {
+    let mut app = app_with("[[panel]]\ntab = [{ show = \"ENG-1\" }]\n")?;
+    let mut nested = vec![issue(2)];
+
+    for number in 3..=13 {
+        let parent = nested.last().ok_or("a parent")?;
+        nested.push(child_of(parent, number));
+    }
+
+    let deepest = nested.last().ok_or("a parent")?;
+    let arrival = child_of(deepest, 14);
+    let hidden = finished(issue(20));
+    nested.push(hidden);
+    load(&mut app, FeedRequest::Refresh, nested.clone(), None)?;
+    press(&mut app, '-');
+    let before = shown(&app);
+    assert_eq!(before.len(), 1);
+
+    nested.push(arrival);
+    load(&mut app, FeedRequest::Refresh, nested, None)?;
+    assert_eq!(arrivals(&app.workspace).len(), 1);
+
+    press(&mut app, 'a');
+
+    assert_eq!(shown(&app), before);
+
+    Ok(())
+}
+
+fn shown(app: &App) -> Vec<RowKey> {
+    app.listing()
+        .rows
+        .iter()
+        .filter_map(|row| row.key())
+        .collect()
+}
+
+#[test]
+fn reordering_the_queue_moves_past_hidden_finished_tickets() -> TestResult {
+    let mut app = app_with("[[panel]]\ntab = [{ show = \"queue\" }]\n")?;
+    app.workspace.panels.memory_mut().queue = vec![issue(1), finished(issue(2)), issue(3)];
+    app.follow_selection();
+    let before = shown(&app);
+
+    press(&mut app, '>');
+
+    let mut reversed = before.clone();
+    reversed.reverse();
+    assert_eq!(shown(&app), reversed);
+
+    press(&mut app, '<');
+    assert_eq!(shown(&app), before);
+
+    Ok(())
+}
+
+fn row(number: u32) -> RowKey {
+    RowKey::Issue(issue(number).id)
+}
+
+#[test]
+fn a_grouped_queue_is_reordered_within_a_group() -> TestResult {
+    let mut app = app_with("[[panel]]\ntab = [{ show = \"queue\", group = \"priority\" }]\n")?;
+    let urgent = |number| IssueSummary {
+        priority: Priority::Urgent,
+        ..issue(number)
+    };
+    app.workspace.panels.memory_mut().queue = vec![urgent(1), issue(2), urgent(3), issue(4)];
+    app.follow_selection();
+    assert_eq!(shown(&app), [row(1), row(3), row(2), row(4)]);
+
+    press(&mut app, '>');
+    assert_eq!(shown(&app), [row(3), row(1), row(2), row(4)]);
+
+    let queue = app.workspace.panels.memory().queue.clone();
+    press(&mut app, '>');
+    assert_eq!(app.workspace.panels.memory().queue, queue);
+    assert_eq!(selected(&app), Some("ENG-1"));
+
+    Ok(())
+}
+
+#[test]
+fn a_sorted_queue_says_it_cannot_be_reordered() -> TestResult {
+    let mut app = app_with("[[panel]]\ntab = [{ show = \"queue\", sort = \"title\" }]\n")?;
+    let queue = vec![issue(1), issue(2)];
+    app.workspace.panels.memory_mut().queue = queue.clone();
+    app.follow_selection();
+
+    press(&mut app, '>');
+
+    assert_eq!(app.ui.status, Some(Status::QueueSorted(SortBy::Title)));
+    assert_eq!(app.workspace.panels.memory().queue, queue);
+
+    Ok(())
+}
+
+#[test]
+fn a_skips_an_arrival_it_cannot_show_and_leaves_that_tab_alone() -> TestResult {
+    let mut app = app_with(
+        "[[panel]]\ntab = [{ show = \"ENG-1\" }]\n[[panel]]\ntab = [{ show = \"assignee:me\" }]\n",
+    )?;
+    let tree = Source::parse("ENG-1")?;
+    let unreachable = IssueSummary {
+        priority: Priority::Urgent,
+        ..child_of(&issue(8), 7)
+    };
+    let its_parent = finished(child_of(&unreachable, 8));
+    load(&mut app, FeedRequest::Refresh, vec![issue(6)], None)?;
+    load(
+        &mut app,
+        FeedRequest::Refresh,
+        vec![issue(6), unreachable, its_parent],
+        None,
+    )?;
+
+    press(&mut app, '2');
+    load(&mut app, FeedRequest::Refresh, vec![issue(2)], None)?;
+    load(
+        &mut app,
+        FeedRequest::Refresh,
+        vec![issue(2), issue(3)],
+        None,
+    )?;
+    press(&mut app, '1');
+    let arrived: Vec<RowKey> = arrivals(&app.workspace)
+        .into_iter()
+        .map(|arrival| arrival.row)
+        .collect();
+    assert_eq!(arrived, [row(7), row(3)]);
+
+    press(&mut app, 'a');
+
+    assert_eq!(selected(&app), Some("ENG-3"));
+    assert!(!app.workspace.panels.shows_closed(&tree));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_new_tab_leaves_no_feed_loading() -> TestResult {
+    let mut driver = Driver::start().await;
+    driver.app.workspace.panels.adopt(Err("bad".into()));
+    let source = Source::parse("assignee:me type:started")?;
+
+    driver.press("Taassignee:me type:started\n").await;
+
+    assert_eq!(driver.app.workspace.panels.setup().find(&source), None);
+    assert!(driver
+        .app
+        .workspace
+        .feed_for(&source)
+        .is_none_or(|feed| !feed.in_flight()));
+
+    Ok(())
 }

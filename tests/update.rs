@@ -166,10 +166,10 @@ fn account_added_is_stored_and_switched_to() -> TestResult {
         .iter()
         .any(|account| account.workspace_key == "acme"));
     match command {
-        Commands::Runtime(RuntimeCommand::SwitchWorkspace(account)) => {
+        Commands::Runtime(RuntimeCommand::OpenAddedWorkspace(account)) => {
             assert_eq!(account.workspace_key, "acme")
         }
-        other => return Err(format!("expected SwitchWorkspace, got {other:?}").into()),
+        other => return Err(format!("expected OpenAddedWorkspace, got {other:?}").into()),
     }
 
     Ok(())
@@ -234,7 +234,7 @@ fn a_command_line_account_is_switched_to_but_never_saved() -> TestResult {
     );
     assert!(matches!(
         command,
-        Commands::Runtime(RuntimeCommand::SwitchWorkspace(ref account)) if account.workspace_key == "scratch"
+        Commands::Runtime(RuntimeCommand::OpenAddedWorkspace(ref account)) if account.workspace_key == "scratch"
     ));
 
     assert!(app.session.activate("scratch"));

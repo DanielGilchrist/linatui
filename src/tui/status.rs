@@ -28,12 +28,14 @@ pub enum Status {
     NothingToUndo,
     TemporaryTab,
     OnlyTab,
+    NoSuchTab,
     NoSubIssues,
     NothingNew,
     NothingUnread,
     AllSeen,
     Queued(String),
     Unqueued(String),
+    QueueSorted(SortBy),
     GroupedBy(&'static str),
     SortedBy(SortBy),
     ConnectingWorkspace,
@@ -78,12 +80,20 @@ impl fmt::Display for Status {
             Status::NothingToUndo => "Nothing to undo",
             Status::TemporaryTab => "p keeps this tab, esc closes it",
             Status::OnlyTab => "This is your only tab",
+            Status::NoSuchTab => "That tab isn't here any more",
             Status::NoSubIssues => "This ticket has no parent or sub-issues",
             Status::NothingNew => "Nothing new",
             Status::NothingUnread => "Nothing unread about this ticket",
             Status::AllSeen => "Marked everything here as seen",
             Status::Queued(identifier) => return write!(f, "{identifier} queued"),
             Status::Unqueued(identifier) => return write!(f, "{identifier} taken off the queue"),
+            Status::QueueSorted(sort) => {
+                return write!(
+                    f,
+                    "This tab is sorted by {}, so tickets can't be moved",
+                    sort.label()
+                )
+            }
             Status::GroupedBy(label) => return write!(f, "Grouped by {label}"),
             Status::SortedBy(sort) => match sort {
                 SortBy::Manual => "Shown as listed",

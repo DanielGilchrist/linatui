@@ -32,7 +32,7 @@ pub fn request_checks(app: &mut App) -> Effects {
 pub fn commit_added(app: &mut App, account: Box<Account>, origin: AccountOrigin) -> Commands {
     app.session.add_account((*account).clone(), origin);
 
-    Commands::runtime(RuntimeCommand::SwitchWorkspace(account))
+    Commands::runtime(RuntimeCommand::OpenAddedWorkspace(account))
 }
 
 pub fn commit_checked(

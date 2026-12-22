@@ -1,3 +1,5 @@
+mod watched;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -8,12 +10,14 @@ use crate::api::{
     ViewPreferences,
 };
 use crate::tui::feed::{Feed, FeedKey, HasId, STALE_HORIZON};
-use crate::tui::panels::{Memory, Setup};
+use crate::tui::panels::{Memory, MemoryError, ReadMemory, Setup};
 use crate::tui::workspace::WorkspaceData;
+use watched::{NotWritten, WatchedFile};
 
-const FEEDS_VERSION: u32 = 4;
+const FEEDS_VERSION: u32 = 5;
 const FEED_ITEM_CAP: usize = 100;
 const ACCOUNTS_VERSION: u32 = 1;
+const UNREADABLE: &str = "unreadable";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Account {
@@ -58,7 +62,7 @@ impl StateDir {
         self.0.join(format!("feeds-{namespace}.json"))
     }
 
-    pub fn setup(&self, namespace: &str) -> PathBuf {
+    fn setup(&self, namespace: &str) -> PathBuf {
         self.0.join(format!("panels-{namespace}.toml"))
     }
 
@@ -104,6 +108,14 @@ pub fn forget_workspace(dir: &StateDir, namespace: &str) {
     let _ = std::fs::remove_file(dir.recent(namespace));
     let _ = std::fs::remove_file(dir.setup(namespace));
     let _ = std::fs::remove_file(dir.memory(namespace));
+
+    let set_aside = format!("memory-{namespace}.{UNREADABLE}-");
+
+    for entry in std::fs::read_dir(&dir.0).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&set_aside) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -192,18 +204,31 @@ pub fn load_feeds(dir: &StateDir, namespace: &str) -> Option<PersistedCache> {
 
 fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
     let explain = |error: std::io::Error| format!("{}: {error}", path.display());
+    let target = link_target(path).map_err(explain)?;
 
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = target.parent() {
         std::fs::create_dir_all(dir).map_err(explain)?;
     }
 
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let tmp = target.with_extension(format!("tmp{}", std::process::id()));
     std::fs::write(&tmp, contents).map_err(explain)?;
 
-    std::fs::rename(&tmp, path).map_err(|error| {
+    std::fs::rename(&tmp, &target).map_err(|error| {
         let _ = std::fs::remove_file(&tmp);
         explain(error)
     })
+}
+
+fn link_target(path: &Path) -> std::io::Result<PathBuf> {
+    match std::fs::canonicalize(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::read_link(path) {
+                Ok(link) => link_target(&path.parent().unwrap_or(path).join(link)),
+                Err(_) => Ok(path.to_path_buf()),
+            }
+        }
+        found => found,
+    }
 }
 
 pub fn save_feeds(dir: &StateDir, namespace: &str, cache: &PersistedCache) {
@@ -258,29 +283,249 @@ pub fn save_recent(dir: &StateDir, namespace: &str, issues: &[IssueSummary]) {
     }
 }
 
-pub fn load_setup(dir: &StateDir, namespace: &str) -> Result<Setup, String> {
-    match std::fs::read_to_string(dir.setup(namespace)) {
-        Ok(text) => Setup::parse(&text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Setup::default()),
-        Err(error) => Err(error.to_string()),
+pub struct SetupFile(WatchedFile);
+
+impl SetupFile {
+    pub fn open(dir: &StateDir, namespace: &str) -> (Self, Result<Setup, String>) {
+        let mut file = Self(WatchedFile::new(dir.setup(namespace)));
+        let setup = file.reload();
+
+        (file, setup)
+    }
+
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    pub fn reload(&mut self) -> Result<Setup, String> {
+        self.0.understand(None);
+
+        let Some(text) = self.0.read().map_err(|error| error.to_string())? else {
+            return Ok(Setup::default());
+        };
+        let setup = Setup::parse(&text)?;
+        self.0.understand(Some(text));
+
+        Ok(setup)
+    }
+
+    pub fn save(&mut self, setup: &Setup) -> Result<(), String> {
+        let text = setup.written_over(self.0.understood().unwrap_or_default())?;
+
+        self.0.write(text).map_err(|error| match error {
+            NotWritten::ChangedOutside(_) => {
+                "Your panel setup file was changed outside the app, so this wasn't saved. Te reloads it"
+                    .into()
+            }
+            NotWritten::Unreadable(error) => {
+                format!("Your panel setup can't be read, so it wasn't saved: {error}")
+            }
+            NotWritten::Failed(error) => error,
+        })
     }
 }
 
-pub fn save_setup(dir: &StateDir, namespace: &str, setup: &Setup) -> Result<(), String> {
-    write_atomic(&dir.setup(namespace), &setup.to_text()?)
+pub struct MemoryFile(WatchedFile);
+
+pub enum MemoryStore {
+    Writable(MemoryFile),
+    Blocked,
 }
 
-pub fn load_memory(dir: &StateDir, namespace: &str) -> Memory {
-    std::fs::read_to_string(dir.memory(namespace))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+pub struct OpenedMemory {
+    pub store: MemoryStore,
+    pub memory: Memory,
+    pub complaint: Option<String>,
 }
 
-pub fn save_memory(dir: &StateDir, namespace: &str, memory: &Memory) -> Result<(), String> {
-    let json = serde_json::to_string(memory).map_err(|error| error.to_string())?;
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SavedMemory {
+    pub merged: Option<Memory>,
+    pub complaint: Option<String>,
+}
 
-    write_atomic(&dir.memory(namespace), &json)
+#[derive(Debug, PartialEq, Eq)]
+pub enum MemoryNotSaved {
+    Failed(String),
+    Blocked(String),
+}
+
+#[derive(Default)]
+struct Recovered {
+    memory: Option<Memory>,
+    complaint: Option<String>,
+}
+
+struct Unrecoverable {
+    memory: Box<Memory>,
+    complaint: String,
+}
+
+impl MemoryFile {
+    pub fn open(dir: &StateDir, namespace: &str) -> OpenedMemory {
+        let mut file = Self(WatchedFile::new(dir.memory(namespace)));
+        let recovered = match file.0.read() {
+            Ok(None) => Ok(Recovered::default()),
+            Ok(Some(text)) => file.understand(text),
+            Err(error) => file.recover(error.into()),
+        };
+
+        match recovered {
+            Ok(Recovered { memory, complaint }) => OpenedMemory {
+                store: MemoryStore::Writable(file),
+                memory: memory.unwrap_or_default(),
+                complaint,
+            },
+            Err(Unrecoverable { memory, complaint }) => OpenedMemory {
+                store: MemoryStore::Blocked,
+                memory: *memory,
+                complaint: Some(complaint),
+            },
+        }
+    }
+
+    pub fn save(&mut self, memory: &Memory) -> Result<SavedMemory, MemoryNotSaved> {
+        let text = memory.to_text().map_err(MemoryNotSaved::Failed)?;
+        let last_saved = self.0.understood().map(str::to_string);
+
+        let recovered = match self.0.write(text) {
+            Ok(()) => return Ok(SavedMemory::default()),
+            Err(NotWritten::Failed(error)) => return Err(MemoryNotSaved::Failed(error)),
+            Err(NotWritten::ChangedOutside(text)) => {
+                let before = self.last_understood();
+
+                self.understand(text).map(|recovered| Recovered {
+                    memory: recovered
+                        .memory
+                        .map(|on_disk| memory.merged_onto(&before, on_disk)),
+                    ..recovered
+                })
+            }
+            Err(NotWritten::Unreadable(error)) => match error.into() {
+                MemoryError::Unreadable(error) => {
+                    return Err(MemoryNotSaved::Failed(error.to_string()))
+                }
+                error @ (MemoryError::Newer(_) | MemoryError::Broken(_)) => self.recover(error),
+            },
+        };
+        let Recovered {
+            memory: merged,
+            complaint,
+        } = recovered.map_err(|blocked| MemoryNotSaved::Blocked(blocked.complaint))?;
+        let saved = self
+            .save(merged.as_ref().unwrap_or(memory))
+            .inspect_err(|_| self.0.understand(last_saved))?;
+
+        Ok(SavedMemory {
+            merged: saved.merged.or(merged),
+            complaint: complaint.or(saved.complaint),
+        })
+    }
+
+    fn last_understood(&self) -> Memory {
+        self.0
+            .understood()
+            .and_then(|text| Memory::parse(text).ok())
+            .map(|read| read.memory)
+            .unwrap_or_default()
+    }
+
+    fn understand(&mut self, text: String) -> Result<Recovered, Unrecoverable> {
+        let ReadMemory {
+            memory,
+            not_understood,
+        } = match Memory::parse(&text) {
+            Ok(read) => read,
+            Err(error) => return self.recover(error),
+        };
+
+        let kept = if not_understood.is_empty() {
+            Ok(None)
+        } else {
+            let reason = format!("doesn't understand {}", not_understood.join(", "));
+
+            self.set_aside(&reason, |from, to| std::fs::copy(from, to).map(|_| ()))
+                .map(Some)
+        };
+        let complaint = match kept {
+            Ok(complaint) => complaint,
+            Err(complaint) => {
+                return Err(Unrecoverable {
+                    memory: Box::new(memory),
+                    complaint,
+                })
+            }
+        };
+        self.0.understand(Some(text));
+
+        Ok(Recovered {
+            memory: Some(memory),
+            complaint,
+        })
+    }
+
+    fn recover(&mut self, error: MemoryError) -> Result<Recovered, Unrecoverable> {
+        let unrecoverable = |complaint| Unrecoverable {
+            memory: Box::default(),
+            complaint,
+        };
+
+        match error {
+            MemoryError::Broken(reason) => {
+                let complaint = self
+                    .set_aside(&reason, |from, to| std::fs::rename(from, to))
+                    .map_err(unrecoverable)?;
+                self.0.understand(None);
+
+                Ok(Recovered {
+                    memory: None,
+                    complaint: Some(complaint),
+                })
+            }
+            MemoryError::Newer(_) | MemoryError::Unreadable(_) => Err(unrecoverable(format!(
+                "{error}. {} is left as it is, so changes to your queue and places won't be saved",
+                self.0.path().display()
+            ))),
+        }
+    }
+
+    fn set_aside(
+        &self,
+        reason: &str,
+        keep: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    ) -> Result<String, String> {
+        let path = self.0.path();
+
+        set_aside(path, keep)
+            .map(|kept| format!("{reason}\n\nThe file is kept at {}", kept.display()))
+            .map_err(|error| {
+                format!(
+                    "{reason}. {} can't be set aside: {error}, so changes to your queue and places won't be saved",
+                    path.display()
+                )
+            })
+    }
+}
+
+fn set_aside(
+    path: &Path,
+    keep: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
+    let mut number = 1;
+
+    let free = loop {
+        let candidate = path.with_extension(format!("{UNREADABLE}-{number}.json"));
+
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(_) => number += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break candidate,
+            Err(error) => return Err(error),
+        }
+    };
+
+    keep(path, &free)?;
+
+    Ok(free)
 }
 
 fn fresh_enough(now: Timestamp, fetched_at: Timestamp) -> bool {
@@ -314,6 +559,17 @@ mod tests {
             team_id: TeamId::default(),
             updated_at: Default::default(),
             parent: None,
+        }
+    }
+
+    fn said(error: MemoryNotSaved) -> String {
+        format!("{error:?}")
+    }
+
+    fn writable(opened: OpenedMemory) -> std::result::Result<(MemoryFile, Memory), String> {
+        match opened.store {
+            MemoryStore::Writable(file) => Ok((file, opened.memory)),
+            MemoryStore::Blocked => Err(format!("blocked: {:?}", opened.complaint)),
         }
     }
 
@@ -404,18 +660,32 @@ mod tests {
         let mut memory = Memory::default();
         memory.queue.push(issue("q1"));
 
-        assert_eq!(load_setup(&state, "ns")?, Setup::default());
+        let (mut setup_file, read) = SetupFile::open(&state, "ns");
+        assert_eq!(read?, Setup::default());
 
-        save_setup(&state, "ns", &setup)?;
-        save_memory(&state, "ns", &memory)?;
+        setup_file.save(&setup)?;
+        writable(MemoryFile::open(&state, "ns"))?
+            .0
+            .save(&memory)
+            .map_err(said)?;
 
-        assert_eq!(load_setup(&state, "ns")?, setup);
-        assert_eq!(load_memory(&state, "ns"), memory);
+        assert_eq!(SetupFile::open(&state, "ns").1?, setup);
+
+        let opened = MemoryFile::open(&state, "ns");
+        assert_eq!(opened.memory, memory);
+        assert_eq!(opened.complaint, None);
+
+        std::fs::write(state.memory("ns"), "not json")?;
+        assert!(MemoryFile::open(&state, "ns").complaint.is_some());
 
         forget_workspace(&state, "ns");
 
-        assert_eq!(load_setup(&state, "ns")?, Setup::default());
-        assert_eq!(load_memory(&state, "ns"), Memory::default());
+        assert_eq!(SetupFile::open(&state, "ns").1?, Setup::default());
+        assert_eq!(MemoryFile::open(&state, "ns").memory, Memory::default());
+        assert!(
+            std::fs::read_dir(dir.path())?.next().is_none(),
+            "forgetting a workspace leaves nothing of it behind"
+        );
 
         Ok(())
     }
@@ -426,8 +696,289 @@ mod tests {
         let state = StateDir::at(dir.path().into());
         std::fs::write(state.setup("ns"), "[[panel")?;
 
-        assert!(load_setup(&state, "ns").is_err());
+        let (mut file, read) = SetupFile::open(&state, "ns");
+
+        assert!(read.is_err());
+        assert!(file.save(&Setup::default()).is_err());
         assert_eq!(std::fs::read_to_string(state.setup("ns"))?, "[[panel");
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_setup_changed_outside_the_app_is_kept_until_it_is_reloaded() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let (mut file, _) = SetupFile::open(&state, "ns");
+        file.save(&Setup::default())?;
+        file.save(&Setup::default())?;
+
+        let edited = "# mine\n[[panel]]\ntab = [{ show = \"inbox\" }]\n";
+        std::fs::write(state.setup("ns"), edited)?;
+
+        let refused = file.save(&Setup::default());
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.contains("Te reloads it")),
+            "got {refused:?}"
+        );
+        assert_eq!(std::fs::read_to_string(state.setup("ns"))?, edited);
+
+        let reloaded = file.reload()?;
+        assert_eq!(reloaded, Setup::parse(edited)?);
+        file.save(&reloaded)?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_setup_file_that_appears_while_the_app_runs_is_kept() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let (mut file, _) = SetupFile::open(&state, "ns");
+        std::fs::write(state.setup("ns"), "[[panel")?;
+
+        assert!(file.save(&Setup::default()).is_err());
+        assert_eq!(std::fs::read_to_string(state.setup("ns"))?, "[[panel");
+
+        Ok(())
+    }
+
+    #[test]
+    fn an_unreadable_memory_is_set_aside_each_time_and_never_written_over() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+
+        for (number, broken) in [(1, "not json"), (2, "{\"queue\":3}")] {
+            std::fs::write(state.memory("ns"), broken)?;
+
+            let opened = MemoryFile::open(&state, "ns");
+            assert!(opened.complaint.is_some());
+            writable(opened)?.0.save(&Memory::default()).map_err(said)?;
+
+            let kept = dir
+                .path()
+                .join(format!("memory-ns.unreadable-{number}.json"));
+            assert_eq!(std::fs::read_to_string(kept)?, broken);
+        }
+
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("memory-ns.unreadable-1.json"))?,
+            "not json"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn one_unknown_source_in_the_memory_does_not_cost_the_queue() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let mut memory = Memory::default();
+        memory.queue.push(issue("q1"));
+        memory.visits.visit(crate::tui::panels::Source::Inbox);
+        let text = memory.to_text()?.replace("inbox", "colour:red");
+        std::fs::write(state.memory("ns"), &text)?;
+
+        let opened = MemoryFile::open(&state, "ns");
+
+        assert_eq!(opened.memory.queue, memory.queue);
+        assert!(opened
+            .complaint
+            .is_some_and(|complaint| complaint.contains("colour:red")));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("memory-ns.unreadable-1.json"))?,
+            text
+        );
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_memory_that_cannot_be_set_aside_is_never_written_over() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        std::fs::write(state.memory("ns"), "not json")?;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500))?;
+
+        let opened = MemoryFile::open(&state, "ns");
+
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+
+        assert!(matches!(opened.store, MemoryStore::Blocked));
+        assert!(opened.complaint.is_some());
+        assert_eq!(std::fs::read_to_string(state.memory("ns"))?, "not json");
+
+        Ok(())
+    }
+
+    #[test]
+    fn two_apps_on_one_workspace_keep_each_others_queue_changes() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let mut stored = Memory::default();
+        stored.queue = vec![issue("shared"), issue("done")];
+        writable(MemoryFile::open(&state, "ns"))?
+            .0
+            .save(&stored)
+            .map_err(said)?;
+
+        let (mut first, mut in_first) = writable(MemoryFile::open(&state, "ns"))?;
+        let (mut second, mut in_second) = writable(MemoryFile::open(&state, "ns"))?;
+
+        in_second.queue.push(issue("from-second"));
+        in_second.see(IssueId::from_raw("seen"), Timestamp::from_epoch(1));
+        assert_eq!(second.save(&in_second), Ok(SavedMemory::default()));
+
+        in_first.queue.retain(|queued| queued.identifier != "done");
+        in_first.visits.visit(crate::tui::panels::Source::Inbox);
+        let merged = first.save(&in_first).map_err(said)?.merged;
+        let merged = merged.ok_or("the running app gets what was merged")?;
+
+        assert_eq!(merged.queue, [issue("shared"), issue("from-second")]);
+        assert_eq!(merged.visits, in_first.visits);
+        assert!(merged.has_seen(&IssueId::from_raw("seen")));
+        assert_eq!(MemoryFile::open(&state, "ns").memory, merged);
+        assert_eq!(first.save(&merged), Ok(SavedMemory::default()));
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_merge_that_cannot_be_written_is_merged_again_next_time() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let mut theirs = Memory::default();
+        let (mut file, mut ours) = writable(MemoryFile::open(&state, "ns"))?;
+        file.save(&ours).map_err(said)?;
+        theirs.queue.push(issue("theirs"));
+        ours.queue.push(issue("ours"));
+        std::fs::write(state.memory("ns"), theirs.to_text()?)?;
+        let allow =
+            |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode));
+
+        allow(0o500)?;
+        let refused = file.save(&ours);
+        allow(0o700)?;
+
+        assert!(matches!(refused, Err(MemoryNotSaved::Failed(_))));
+        file.save(&ours).map_err(said)?;
+        assert_eq!(
+            MemoryFile::open(&state, "ns").memory.queue,
+            [issue("theirs"), issue("ours")]
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_memory_broken_while_the_app_runs_is_set_aside_and_the_queue_saved() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let mut memory = Memory::default();
+        memory.queue.push(issue("q1"));
+        let (mut file, _) = writable(MemoryFile::open(&state, "ns"))?;
+        file.save(&memory).map_err(said)?;
+
+        for (number, broken) in [(1, b"not json".as_slice()), (2, b"\xff\xfe")] {
+            std::fs::write(state.memory("ns"), broken)?;
+
+            let saved = file.save(&memory).map_err(said)?;
+
+            assert!(saved.complaint.is_some());
+            assert_eq!(MemoryFile::open(&state, "ns").memory, memory);
+            let kept = format!("memory-ns.unreadable-{number}.json");
+            assert_eq!(std::fs::read(dir.path().join(kept))?, broken);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_memory_from_a_newer_app_is_left_untouched() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let (mut running, _) = writable(MemoryFile::open(&state, "ns"))?;
+        let newer = r#"{"version":99,"queue":{"a":"shape this version doesn't know"}}"#;
+        std::fs::write(state.memory("ns"), newer)?;
+
+        let opened = MemoryFile::open(&state, "ns");
+
+        assert!(matches!(opened.store, MemoryStore::Blocked));
+        assert!(opened
+            .complaint
+            .is_some_and(|complaint| complaint.contains("newer version")));
+        assert!(matches!(
+            running.save(&Memory::default()),
+            Err(MemoryNotSaved::Blocked(_))
+        ));
+        assert_eq!(std::fs::read_to_string(state.memory("ns"))?, newer);
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_memory_that_cannot_be_read_is_blocked_and_not_moved() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        std::fs::write(state.memory("ns"), Memory::default().to_text()?)?;
+        std::fs::set_permissions(state.memory("ns"), std::fs::Permissions::from_mode(0o000))?;
+
+        let opened = MemoryFile::open(&state, "ns");
+
+        assert!(matches!(opened.store, MemoryStore::Blocked));
+        assert!(opened.complaint.is_some());
+        assert!(state.memory("ns").exists());
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn saving_the_setup_keeps_the_comments_in_the_file() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().into());
+        let text = "# mine\n[[panel]]\ntab = [{ show = \"inbox\" }]\n";
+        std::fs::write(state.setup("ns"), text)?;
+
+        let (mut file, setup) = SetupFile::open(&state, "ns");
+        file.save(&setup?)?;
+
+        assert_eq!(std::fs::read_to_string(state.setup("ns"))?, text);
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_setup_file_stays_a_link_and_its_target_is_written() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = StateDir::at(dir.path().join("state"));
+        std::fs::create_dir_all(dir.path().join("state"))?;
+        let target = dir.path().join("dotfiles.toml");
+        std::os::unix::fs::symlink("../dotfiles.toml", state.setup("ns"))?;
+
+        for _ in ["a missing target", "an existing one"] {
+            let (mut file, setup) = SetupFile::open(&state, "ns");
+            file.save(&setup?)?;
+
+            assert!(std::fs::symlink_metadata(state.setup("ns"))?.is_symlink());
+            assert_eq!(
+                Setup::parse(&std::fs::read_to_string(&target)?)?,
+                Setup::default()
+            );
+        }
 
         Ok(())
     }

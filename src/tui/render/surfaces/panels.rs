@@ -84,10 +84,12 @@ pub fn render(app: &mut App, frame: &mut Frame, area: Rect) {
         })
         .collect();
 
+    let shown: Vec<Tab> = app.workspace.panels.shown().cloned().collect();
     let mut y = area.y;
 
-    for (panel, height) in heights(&needs, current, usize::from(area.height))
+    for (panel, (height, tab)) in heights(&needs, current, usize::from(area.height))
         .into_iter()
+        .zip(shown)
         .enumerate()
     {
         let height = super::super::page::saturating_u16(height);
@@ -96,12 +98,18 @@ pub fn render(app: &mut App, frame: &mut Frame, area: Rect) {
             break;
         }
 
-        render_panel(app, frame, panel, Rect::new(area.x, y, area.width, height));
+        render_panel(
+            app,
+            frame,
+            panel,
+            tab,
+            Rect::new(area.x, y, area.width, height),
+        );
         y += height;
     }
 }
 
-fn render_panel(app: &mut App, frame: &mut Frame, panel: usize, area: Rect) {
+fn render_panel(app: &mut App, frame: &mut Frame, panel: usize, tab: Tab, area: Rect) {
     let current = panel == app.workspace.panels.current();
     let focused = current && app.focus() == Focus::List;
     let emphasis = Emphasis::of_focus(focused);
@@ -117,7 +125,6 @@ fn render_panel(app: &mut App, frame: &mut Frame, panel: usize, area: Rect) {
         return;
     }
 
-    let tab = app.workspace.panels.active(panel).clone();
     let listing = listing(&app.workspace, &tab);
     let selected = listing.locate(&app.workspace.panels, &tab.show);
     let block = frame_block(emphasis)

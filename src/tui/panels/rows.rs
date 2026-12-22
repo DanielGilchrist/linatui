@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use super::{Panels, RowKey, Source, Tab};
+use super::{Panels, Place, RowKey, Source, Tab};
 use crate::api::{
     GroupBy, IssueId, IssueSummary, NotificationItem, NotificationTarget, Order, ViewPreferences,
 };
@@ -105,6 +105,16 @@ impl Listing<'_> {
             .position(|row| row.key().as_ref() == Some(key))
     }
 
+    pub(crate) fn place_at(&self, index: usize) -> Option<Place> {
+        let row = self.key_at(index)?;
+
+        Some(Place { row, index })
+    }
+
+    pub(super) fn place_of(&self, key: &RowKey) -> Option<Place> {
+        self.place_at(self.position(key)?)
+    }
+
     pub fn key_at(&self, index: usize) -> Option<RowKey> {
         self.rows.get(index).and_then(Row::key)
     }
@@ -150,6 +160,11 @@ pub fn default_order(workspace: &WorkspaceData, source: &Source) -> Order {
     }
 }
 
+pub(super) fn order_of(workspace: &WorkspaceData, tab: &Tab) -> Order {
+    tab.sort
+        .map_or_else(|| default_order(workspace, &tab.show), Order::from)
+}
+
 fn view_preferences(workspace: &WorkspaceData, source: &Source) -> ViewPreferences {
     workspace
         .view_for(source)
@@ -163,9 +178,7 @@ fn flat_listing<'a>(workspace: &'a WorkspaceData, tab: &Tab, all: bool) -> Listi
     let group = tab
         .group
         .unwrap_or_else(|| default_grouping(workspace, &tab.show));
-    let order = tab
-        .sort
-        .map_or_else(|| default_order(workspace, &tab.show), Order::from);
+    let order = order_of(workspace, tab);
     let wanted = |issue: &&IssueSummary| all || !issue.state.state_type.is_closed();
     let mut rows = Vec::new();
 
@@ -288,6 +301,39 @@ fn tree_listing<'a>(workspace: &'a WorkspaceData, source: &Source, all: bool) ->
         rows,
         hidden: tree.hidden,
     }
+}
+
+pub(super) fn ancestors(
+    workspace: &WorkspaceData,
+    source: &Source,
+    issue: &IssueId,
+) -> Vec<IssueId> {
+    let parent_of = |id: &IssueId| {
+        workspace
+            .issues_in(source)
+            .iter()
+            .find(|issue| issue.id == *id)?
+            .parent
+            .as_ref()
+            .map(|parent| parent.id.clone())
+    };
+    let mut above: Vec<IssueId> = Vec::new();
+    let mut next = parent_of(issue);
+
+    while let Some(id) = next.filter(|id| !above.contains(id)) {
+        next = parent_of(&id);
+        above.push(id);
+    }
+
+    if let Some(root) = workspace.root_of(source) {
+        if !above.contains(&root.id) {
+            above.push(root.id.clone());
+        }
+    }
+
+    above.reverse();
+
+    above
 }
 
 fn add(a: Progress, b: Progress) -> Progress {

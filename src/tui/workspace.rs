@@ -6,7 +6,7 @@ use ratatui::style::Style;
 use super::cache::{Cache, CacheStatus, RefreshPolicy, Remote};
 use super::markdown;
 use super::message::EncodeImage;
-use super::panels::{Panels, Source, Tab};
+use super::panels::{Panels, Query, Source, Tab};
 use super::render::image::{DrawnImage, EncodeFailure, Encoded, Loaded};
 use crate::api::{
     ImageUrl, IssueDetail, IssueFilter, IssueId, IssueNumber, IssueRef, IssueSummary,
@@ -496,11 +496,11 @@ impl WorkspaceData {
                 .root_of(&tab.show)
                 .and_then(|root| root.title.clone())
                 .unwrap_or_else(|| number.to_string()),
-            Source::Filter(_) => match tab.show.to_string().as_str() {
-                "assignee:me" => "Assigned".into(),
-                "assignee:me cycle:current" => "My cycle".into(),
-                text => text.to_string(),
-            },
+            Source::Filter(query) if *query == Query::assigned_to_me() => "Assigned".into(),
+            Source::Filter(query) if *query == Query::assigned_to_me_this_cycle() => {
+                "My cycle".into()
+            }
+            Source::Filter(_) => tab.show.to_string(),
         }
     }
 

@@ -6,7 +6,7 @@ use crate::tui::cache::RefreshPolicy;
 use crate::tui::focus::Reveal;
 use crate::tui::message::{ApiCommand, Commands, Effect, Effects, StoreCommand};
 use crate::tui::message::{FeedParts, FeedPayload};
-use crate::tui::panels::Source;
+use crate::tui::panels::{Listed, Source};
 
 const TEAMS_REFRESH: RefreshPolicy = RefreshPolicy::new(60 * 60, super::STALE_HORIZON);
 const POLL_FOCUSED: i64 = 2 * 60;
@@ -145,9 +145,11 @@ pub(crate) fn access_all(app: &mut App) -> Effects {
 }
 
 pub(crate) fn access_visible(app: &mut App) -> Effects {
-    let panels = &app.workspace.panels;
-    let visible = (0..panels.count())
-        .map(|panel| panels.active(panel).show.clone())
+    let visible = app
+        .workspace
+        .panels
+        .shown()
+        .map(|tab| tab.show.clone())
         .collect();
 
     access_each(app, visible)
@@ -315,6 +317,17 @@ pub(crate) fn commit_feed(app: &mut App, request: &FeedRequest, feed: FeedPayloa
     } = feed.into_parts();
     let key = &key;
 
+    let (held, was_truncated) = app
+        .workspace
+        .feeds
+        .get(key)
+        .map_or((0, false), |feed| (feed.items().len(), feed.truncated()));
+    let listed = match request {
+        FeedRequest::Refresh if was_truncated || page.next.is_some() => Listed::FirstPage,
+        FeedRequest::Refresh => Listed::Whole,
+        FeedRequest::LoadMore { .. } => Listed::MoreFrom(held),
+    };
+
     app.workspace.absorb(&page.items);
 
     if !app.apply_feed(key, request, page) {
@@ -324,13 +337,13 @@ pub(crate) fn commit_feed(app: &mut App, request: &FeedRequest, feed: FeedPayloa
     app.workspace.view_preferences.extend(preferences);
 
     app.clear_transient_status();
-    note_present(app, key);
+    note_present(app, key, listed);
     drop_unlisted_feeds(app, key);
 
     save_after(app, request)
 }
 
-fn note_present(app: &mut App, key: &FeedKey) {
+fn note_present(app: &mut App, key: &FeedKey, listed: Listed) {
     let sources: Vec<Source> = app
         .workspace
         .panels
@@ -348,13 +361,12 @@ fn note_present(app: &mut App, key: &FeedKey) {
             .iter()
             .map(|issue| issue.id.clone())
             .collect();
-        let complete = !app.workspace.is_truncated(&source);
         let now = app.now;
 
         app.workspace
             .panels
             .memory_mut()
-            .note_present(&source, &present, complete, now);
+            .note_present(&source, &present, listed, now);
     }
 }
 

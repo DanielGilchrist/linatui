@@ -1,8 +1,7 @@
 use std::time::Duration;
 
 use super::{
-    ephemeral_failure, failed, restore_workspace, run_effect, save_memory, ClientFactory,
-    Connection, Runtime,
+    ephemeral_failure, failed, run_effect, save_memory, ClientFactory, Connection, Runtime,
 };
 use crate::api::Credential;
 use crate::store::{Account, StateDir};
@@ -18,6 +17,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) fn startup_connection(
     app: &mut App,
     loaded: &crate::store::Accounts,
+    state: &StateDir,
     make_client: &ClientFactory,
 ) -> Option<Connection> {
     let account = loaded
@@ -30,10 +30,12 @@ pub(super) fn startup_connection(
         return None;
     }
 
-    Some(Connection {
-        api: make_client(account.credential.clone()),
-        namespace: account.namespace(),
-    })
+    Some(Connection::open(
+        app,
+        state,
+        make_client(account.credential.clone()),
+        account.namespace(),
+    ))
 }
 
 pub(super) fn dispatch_check(rt: &Runtime, account: Account) {
@@ -58,6 +60,16 @@ pub(super) fn dispatch_check(rt: &Runtime, account: Account) {
 }
 
 pub(super) fn switch_workspace(rt: &mut Runtime, app: &mut App, account: Account) {
+    if let Err(error) = save_memory(app, rt) {
+        if app.workspace.panels.take_unsaved_warning() {
+            let error =
+                format!("Still in this workspace, switch again to leave without saving. {error}");
+            let _ = rt.tx.send((Lane::Host, ephemeral_failure(error)));
+
+            return;
+        }
+    }
+
     if !app.session.activate(&account.workspace_key) {
         return;
     }
@@ -67,21 +79,16 @@ pub(super) fn switch_workspace(rt: &mut Runtime, app: &mut App, account: Account
         crate::store::save_feeds(&rt.state, &conn.namespace, &cache);
     }
 
-    save_memory(app, rt);
-
     rt.generation = rt.generation.next();
-    rt.conn = Some(Connection {
-        api: (rt.make_client)(account.credential.clone()),
-        namespace: account.namespace(),
-    });
-
     app.reset_workspace();
-
     persist_accounts(&rt.state, app);
 
-    if let Some(conn) = &rt.conn {
-        restore_workspace(app, &rt.state, &conn.namespace);
-    }
+    rt.conn = Some(Connection::open(
+        app,
+        &rt.state,
+        (rt.make_client)(account.credential.clone()),
+        account.namespace(),
+    ));
 
     for effect in update::initial_commands(app) {
         run_effect(rt, effect);
@@ -167,18 +174,21 @@ pub(super) fn reconnect(rt: &mut Runtime, app: &mut App) {
         return;
     };
 
-    rt.generation = rt.generation.next();
-    rt.conn = Some(Connection {
-        api: (rt.make_client)(account.credential.clone()),
-        namespace: account.namespace(),
-    });
+    let current = rt
+        .conn
+        .as_mut()
+        .filter(|conn| conn.namespace == account.namespace());
 
+    let Some(conn) = current else {
+        return switch_workspace(rt, app, account);
+    };
+
+    conn.api = (rt.make_client)(account.credential.clone());
+    rt.generation = rt.generation.next();
     persist_accounts(&rt.state, app);
 
-    if rt.conn.is_some() {
-        for effect in update::reconnect(app) {
-            run_effect(rt, effect);
-        }
+    for effect in update::reconnect(app) {
+        run_effect(rt, effect);
     }
 }
 

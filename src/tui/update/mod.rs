@@ -14,7 +14,7 @@ use super::action::ConfirmInput;
 use super::app::App;
 use super::event::Redraw;
 use super::focus::Reveal;
-use super::message::{ApiCommand, Commands, Effect, Effects, ImageCommand, Message, StoreCommand};
+use super::message::{ApiCommand, Commands, Effect, Effects, ImageCommand, Message};
 use super::overlay::Overlay;
 use super::{accounts, comments, feed, problems};
 use crate::api::Timestamp;
@@ -131,19 +131,11 @@ pub fn due(app: &mut App) -> Effects {
         }
     }
 
-    if app.ui.settling.is_none() {
-        effects.extend(save_memory(app));
-    }
-
     effects
 }
 
-pub fn save_memory(app: &mut App) -> Effects {
-    app.workspace
-        .panels
-        .take_unsaved()
-        .map(|memory| Effect::Store(StoreCommand::SaveMemory(memory)))
-        .into()
+pub(crate) fn memory_is_due(app: &App) -> bool {
+    app.ui.settling.is_none() && app.workspace.panels.memory_is_due(app.now)
 }
 
 fn earliest_time_refresh(app: &App) -> Option<Timestamp> {
