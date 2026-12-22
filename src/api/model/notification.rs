@@ -22,18 +22,46 @@ pub struct NotificationItem {
     pub grouping_key: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum NotificationTarget {
     Issue(IssueId),
     Notification(NotificationId),
 }
 
-impl NotificationItem {
-    pub fn target(&self) -> NotificationTarget {
-        match &self.issue {
-            Some(issue) => NotificationTarget::Issue(issue.id.clone()),
-            None => NotificationTarget::Notification(self.id.clone()),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TargetRef<'a> {
+    Issue(&'a IssueId),
+    Notification(&'a NotificationId),
+}
+
+impl<'a> From<&'a NotificationTarget> for TargetRef<'a> {
+    fn from(target: &'a NotificationTarget) -> Self {
+        match target {
+            NotificationTarget::Issue(id) => TargetRef::Issue(id),
+            NotificationTarget::Notification(id) => TargetRef::Notification(id),
         }
+    }
+}
+
+impl From<TargetRef<'_>> for NotificationTarget {
+    fn from(target: TargetRef<'_>) -> Self {
+        match target {
+            TargetRef::Issue(id) => NotificationTarget::Issue(id.clone()),
+            TargetRef::Notification(id) => NotificationTarget::Notification(id.clone()),
+        }
+    }
+}
+
+impl NotificationItem {
+    pub fn target_ref(&self) -> TargetRef<'_> {
+        match &self.issue {
+            Some(issue) => TargetRef::Issue(&issue.id),
+            None => TargetRef::Notification(&self.id),
+        }
+    }
+
+    pub fn target(&self) -> NotificationTarget {
+        self.target_ref().into()
     }
 }
 

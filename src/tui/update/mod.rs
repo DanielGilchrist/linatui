@@ -11,7 +11,7 @@ use crossterm::event::KeyEvent;
 use input::{apply_confirm, apply_help, apply_input, apply_outcome, apply_prefix, browse};
 
 use super::action::ConfirmInput;
-use super::app::App;
+use super::app::{App, Settling};
 use super::event::Redraw;
 use super::focus::Reveal;
 use super::message::{ApiCommand, Commands, Effect, Effects, ImageCommand, Message};
@@ -36,6 +36,10 @@ pub fn reconnect(app: &mut App) -> Effects {
         if app.workspace.begin_image(&url, app.now) {
             effects.push(Effect::Image(ImageCommand::Fetch { url }));
         }
+    }
+
+    for (target, read) in app.workspace.resend_marks() {
+        effects.push(Effect::Api(ApiCommand::MarkNotifications { target, read }));
     }
 
     if let Some(target) = app.workspace.begin_detail() {
@@ -106,6 +110,10 @@ pub fn tick(app: &mut App, now: Timestamp) -> Redraw {
 
     let auth_changed = app.expire_stuck_refresh();
 
+    if auth_changed && app.workspace.drop_held_marks() {
+        message::report_sign_in_lost(app, message::MARKS_LOST);
+    }
+
     let spinner_advanced = app.activity().is_some();
     if spinner_advanced {
         app.ui.spinner.tick();
@@ -118,24 +126,18 @@ pub fn tick(app: &mut App, now: Timestamp) -> Redraw {
     }
 }
 
-const SETTLED_AFTER: u8 = 2;
-
 pub fn due(app: &mut App) -> Effects {
     let mut effects = feed::poll(app);
 
-    if let Some(ticks) = app.ui.settling {
-        if ticks + 1 >= SETTLED_AFTER {
-            effects.extend(nav::access_detail(app));
-        } else {
-            app.ui.settling = Some(ticks + 1);
-        }
+    if app.ui.settling.advance() {
+        effects.extend(nav::access_detail(app));
     }
 
     effects
 }
 
 pub(crate) fn memory_is_due(app: &App) -> bool {
-    app.ui.settling.is_none() && app.workspace.panels.memory_is_due(app.now)
+    app.ui.settling == Settling::Settled && app.workspace.panels.memory_is_due(app.now)
 }
 
 fn earliest_time_refresh(app: &App) -> Option<Timestamp> {

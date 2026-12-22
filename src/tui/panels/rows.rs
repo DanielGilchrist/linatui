@@ -1,10 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
-use super::{Panels, Place, RowKey, Source, Tab};
-use crate::api::{
-    GroupBy, IssueId, IssueSummary, NotificationItem, NotificationTarget, Order, ViewPreferences,
-};
+use super::{beside, Panels, Place, RowKey, Source, Tab};
+use crate::api::{GroupBy, IssueId, IssueSummary, NotificationItem, Order, ViewPreferences};
 use crate::tui::display::arrange;
+use crate::tui::focus::Direction;
 use crate::tui::workspace::WorkspaceData;
 
 const DEEPEST: usize = 10;
@@ -47,7 +46,32 @@ pub enum Row<'a> {
     },
 }
 
-impl Row<'_> {
+impl<'a> Row<'a> {
+    pub fn issue(&self) -> Option<&'a IssueSummary> {
+        match self {
+            Row::Heading { .. } => None,
+            Row::Issue(row) => Some(row.issue),
+            Row::Notification { item, .. } => item.issue.as_ref(),
+        }
+    }
+
+    pub fn is_selectable(&self) -> bool {
+        match self {
+            Row::Heading { .. } => false,
+            Row::Issue(_) | Row::Notification { .. } => true,
+        }
+    }
+
+    fn is(&self, key: &RowKey) -> bool {
+        match (key, self) {
+            (RowKey::Issue(id), _) => self.issue().is_some_and(|issue| issue.id == *id),
+            (RowKey::Notification(grouping), Row::Notification { item, .. }) => {
+                item.issue.is_none() && item.grouping_key == *grouping
+            }
+            (RowKey::Notification(_), Row::Heading { .. } | Row::Issue(_)) => false,
+        }
+    }
+
     pub fn key(&self) -> Option<RowKey> {
         match self {
             Row::Heading { .. } => None,
@@ -64,22 +88,58 @@ fn notification_key(item: &NotificationItem) -> RowKey {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct Listing<'a> {
-    pub rows: Vec<Row<'a>>,
-    pub hidden: usize,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finished {
+    Always,
+    Shown,
+    Hidden(usize),
 }
 
-impl Listing<'_> {
+impl Finished {
+    fn is_listed(self) -> bool {
+        match self {
+            Finished::Always | Finished::Shown => true,
+            Finished::Hidden(_) => false,
+        }
+    }
+
+    fn having_hidden(self, count: usize) -> Self {
+        match self {
+            Finished::Always | Finished::Shown => self,
+            Finished::Hidden(_) => Finished::Hidden(count),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    Group,
+    Queue,
+}
+
+#[derive(Debug)]
+pub struct Listing<'a> {
+    pub rows: Vec<Row<'a>>,
+    pub finished: Finished,
+}
+
+impl<'a> Listing<'a> {
+    pub fn hidden(&self) -> usize {
+        match self.finished {
+            Finished::Always | Finished::Shown => 0,
+            Finished::Hidden(count) => count,
+        }
+    }
+
     pub fn selectable(&self) -> usize {
-        self.rows.iter().filter(|row| row.key().is_some()).count()
+        self.rows.iter().filter(|row| row.is_selectable()).count()
     }
 
     pub fn ordinal(&self, index: usize) -> usize {
         self.rows
             .iter()
             .take(index + 1)
-            .filter(|row| row.key().is_some())
+            .filter(|row| row.is_selectable())
             .count()
     }
 
@@ -96,19 +156,45 @@ impl Listing<'_> {
 
         (near..self.rows.len())
             .chain((0..near).rev())
-            .find(|&index| self.key_at(index).is_some())
+            .find(|&index| self.rows.get(index).is_some_and(Row::is_selectable))
     }
 
     pub fn position(&self, key: &RowKey) -> Option<usize> {
-        self.rows
-            .iter()
-            .position(|row| row.key().as_ref() == Some(key))
+        self.rows.iter().position(|row| row.is(key))
     }
 
     pub(crate) fn place_at(&self, index: usize) -> Option<Place> {
         let row = self.key_at(index)?;
 
         Some(Place { row, index })
+    }
+
+    pub(crate) fn issues_to_swap(
+        &self,
+        at: usize,
+        direction: Direction,
+    ) -> Result<(&'a IssueId, &'a IssueId), Limit> {
+        let issue_at = |index: usize| match self.rows.get(index)? {
+            Row::Issue(row) => Some(&row.issue.id),
+            Row::Heading { .. } | Row::Notification { .. } => None,
+        };
+
+        let moving = issue_at(at).ok_or(Limit::Queue)?;
+
+        if let Some(past) = beside(at, self.rows.len(), direction).and_then(issue_at) {
+            return Ok((moving, past));
+        }
+
+        let more_follow = match direction {
+            Direction::Prev => (0..at).any(|index| issue_at(index).is_some()),
+            Direction::Next => (at + 1..self.rows.len()).any(|index| issue_at(index).is_some()),
+        };
+
+        Err(if more_follow {
+            Limit::Group
+        } else {
+            Limit::Queue
+        })
     }
 
     pub(super) fn place_of(&self, key: &RowKey) -> Option<Place> {
@@ -122,19 +208,24 @@ impl Listing<'_> {
 
 pub fn listing<'a>(workspace: &'a WorkspaceData, tab: &Tab) -> Listing<'a> {
     let source = &tab.show;
-    let all = workspace.panels.shows_closed(source);
+    let chosen = if workspace.panels.shows_closed(source) {
+        Finished::Shown
+    } else {
+        Finished::Hidden(0)
+    };
 
     match source {
         Source::Inbox => Listing {
-            rows: inbox_rows(workspace.inbox.items()),
-            hidden: 0,
+            rows: inbox_rows(workspace),
+            finished: Finished::Always,
         },
-        Source::Tree(_) => tree_listing(workspace, source, all),
-        Source::Queue | Source::View(_) => flat_listing(workspace, tab, all),
-        Source::Recent | Source::Search(_) => flat_listing(workspace, tab, true),
-        Source::Filter(query) => {
-            flat_listing(workspace, tab, all || query.filter().chooses_states())
+        Source::Tree(_) => tree_listing(workspace, source, chosen),
+        Source::Queue | Source::View(_) => flat_listing(workspace, tab, chosen),
+        Source::Recent | Source::Search(_) => flat_listing(workspace, tab, Finished::Always),
+        Source::Filter(query) if query.filter().chooses_states() => {
+            flat_listing(workspace, tab, Finished::Always)
         }
+        Source::Filter(_) => flat_listing(workspace, tab, chosen),
     }
 }
 
@@ -160,7 +251,7 @@ pub fn default_order(workspace: &WorkspaceData, source: &Source) -> Order {
     }
 }
 
-pub(super) fn order_of(workspace: &WorkspaceData, tab: &Tab) -> Order {
+pub(crate) fn order_of(workspace: &WorkspaceData, tab: &Tab) -> Order {
     tab.sort
         .map_or_else(|| default_order(workspace, &tab.show), Order::from)
 }
@@ -173,13 +264,14 @@ fn view_preferences(workspace: &WorkspaceData, source: &Source) -> ViewPreferenc
         .unwrap_or_default()
 }
 
-fn flat_listing<'a>(workspace: &'a WorkspaceData, tab: &Tab, all: bool) -> Listing<'a> {
+fn flat_listing<'a>(workspace: &'a WorkspaceData, tab: &Tab, finished: Finished) -> Listing<'a> {
     let issues = workspace.issues_in(&tab.show);
     let group = tab
         .group
         .unwrap_or_else(|| default_grouping(workspace, &tab.show));
     let order = order_of(workspace, tab);
-    let wanted = |issue: &&IssueSummary| all || !issue.state.state_type.is_closed();
+    let wanted =
+        |issue: &&IssueSummary| finished.is_listed() || !issue.state.state_type.is_closed();
     let mut rows = Vec::new();
 
     for group in arrange(issues, group, order) {
@@ -211,29 +303,26 @@ fn flat_listing<'a>(workspace: &'a WorkspaceData, tab: &Tab, all: bool) -> Listi
     }
 
     Listing {
-        hidden: issues.iter().filter(|issue| !wanted(issue)).count(),
+        finished: finished.having_hidden(issues.iter().filter(|issue| !wanted(issue)).count()),
         rows,
     }
 }
 
-fn inbox_rows(items: &[NotificationItem]) -> Vec<Row<'_>> {
+fn inbox_rows(workspace: &WorkspaceData) -> Vec<Row<'_>> {
+    let items = workspace.inbox.items();
     let mut newest_first: Vec<&NotificationItem> = items.iter().collect();
     newest_first.sort_by_key(|item| std::cmp::Reverse(item.created_at));
 
-    let unread: Vec<NotificationTarget> = items
-        .iter()
-        .filter(|item| !item.is_read)
-        .map(NotificationItem::target)
-        .collect();
+    let unread = workspace.unread();
     let mut shown: HashSet<RowKey> = HashSet::new();
 
     newest_first.retain(|item| shown.insert(notification_key(item)));
-    newest_first.sort_by_key(|item| !unread.contains(&item.target()));
+    newest_first.sort_by_key(|item| !unread.contains(&item.target_ref()));
 
     newest_first
         .into_iter()
         .map(|item| Row::Notification {
-            unread: unread.contains(&item.target()),
+            unread: unread.contains(&item.target_ref()),
             item,
         })
         .collect()
@@ -246,7 +335,11 @@ struct Tree<'a> {
     hidden: usize,
 }
 
-fn tree_listing<'a>(workspace: &'a WorkspaceData, source: &Source, all: bool) -> Listing<'a> {
+fn tree_listing<'a>(
+    workspace: &'a WorkspaceData,
+    source: &Source,
+    finished: Finished,
+) -> Listing<'a> {
     let issues = workspace.issues_in(source);
     let root = workspace.root_of(source);
     let show_root = issues.is_empty() || workspace.panels.is_temporary(source);
@@ -266,7 +359,7 @@ fn tree_listing<'a>(workspace: &'a WorkspaceData, source: &Source, all: bool) ->
     let mut tree = Tree {
         children,
         folded: &workspace.panels.memory().folded,
-        all,
+        all: finished.is_listed(),
         hidden: 0,
     };
     let mut rows = Vec::new();
@@ -299,7 +392,7 @@ fn tree_listing<'a>(workspace: &'a WorkspaceData, source: &Source, all: bool) ->
 
     Listing {
         rows,
-        hidden: tree.hidden,
+        finished: finished.having_hidden(tree.hidden),
     }
 }
 

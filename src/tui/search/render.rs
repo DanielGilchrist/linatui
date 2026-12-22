@@ -1,8 +1,9 @@
+use crate::tui::action::{Action, Guide};
 use crate::tui::app::App;
 use crate::tui::overlay::Overlay;
-use crate::tui::render::surfaces::footer::FindBar;
+use crate::tui::render::surfaces::footer::{FindBar, FindTail};
 
-pub(crate) fn find_bar(app: &App) -> Option<FindBar> {
+pub(crate) fn find_bar(app: &App, guide: &Guide) -> Option<FindBar> {
     match app.overlay() {
         Overlay::Find(find) => Some(FindBar::Typing {
             query: find.query.clone(),
@@ -11,10 +12,26 @@ pub(crate) fn find_bar(app: &App) -> Option<FindBar> {
         Overlay::None => {
             let query = app.ui.find_query.as_deref()?;
             let matches = app.focused_matches(query);
+            let keys = [
+                guide.entry(Action::FindNext, "next"),
+                guide.entry(Action::FindPrev, "prev"),
+                guide.entry(Action::Back, "exit"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let tail = match &app.ui.status {
+                Some(status) => FindTail::Status {
+                    text: status.to_string(),
+                    is_error: status.is_error(),
+                },
+                None => FindTail::Keys(keys),
+            };
 
             if matches.is_empty() {
                 return Some(FindBar::NoMatches {
                     query: query.to_string(),
+                    tail,
                 });
             }
 
@@ -26,6 +43,7 @@ pub(crate) fn find_bar(app: &App) -> Option<FindBar> {
 
             Some(FindBar::Matches {
                 query: query.to_string(),
+                tail,
                 position,
                 total: matches.len(),
             })

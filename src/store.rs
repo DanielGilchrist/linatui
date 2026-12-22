@@ -540,7 +540,7 @@ mod tests {
     };
     use crate::tui::feed::Feed;
 
-    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+    type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
     fn issue(id: &str) -> IssueSummary {
         IssueSummary {
@@ -771,13 +771,21 @@ mod tests {
         Ok(())
     }
 
+    fn having_visited_the_inbox(memory: &Memory) -> TestResult<Memory> {
+        let text = memory
+            .to_text()?
+            .replace(r#""visited":[]"#, r#""visited":["inbox"]"#);
+
+        Ok(Memory::parse(&text)?.memory)
+    }
+
     #[test]
     fn one_unknown_source_in_the_memory_does_not_cost_the_queue() -> TestResult {
         let dir = tempfile::tempdir()?;
         let state = StateDir::at(dir.path().into());
         let mut memory = Memory::default();
         memory.queue.push(issue("q1"));
-        memory.visits.visit(crate::tui::panels::Source::Inbox);
+        let memory = having_visited_the_inbox(&memory)?;
         let text = memory.to_text()?.replace("inbox", "colour:red");
         std::fs::write(state.memory("ns"), &text)?;
 
@@ -835,12 +843,12 @@ mod tests {
         assert_eq!(second.save(&in_second), Ok(SavedMemory::default()));
 
         in_first.queue.retain(|queued| queued.identifier != "done");
-        in_first.visits.visit(crate::tui::panels::Source::Inbox);
+        let in_first = having_visited_the_inbox(&in_first)?;
         let merged = first.save(&in_first).map_err(said)?.merged;
         let merged = merged.ok_or("the running app gets what was merged")?;
 
         assert_eq!(merged.queue, [issue("shared"), issue("from-second")]);
-        assert_eq!(merged.visits, in_first.visits);
+        assert!(merged.visited().eq(in_first.visited()));
         assert!(merged.has_seen(&IssueId::from_raw("seen")));
         assert_eq!(MemoryFile::open(&state, "ns").memory, merged);
         assert_eq!(first.save(&merged), Ok(SavedMemory::default()));

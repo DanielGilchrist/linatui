@@ -184,6 +184,24 @@ pub struct ThreadedComment<'a> {
     pub depth: usize,
 }
 
+impl IssueSummary {
+    pub fn catch_up<'a>(&mut self, seen: impl IntoIterator<Item = &'a IssueSummary>) -> bool {
+        let newest = seen
+            .into_iter()
+            .filter(|issue| issue.id == self.id && issue.updated_at >= self.updated_at)
+            .max_by_key(|issue| issue.updated_at)
+            .filter(|newest| **newest != *self);
+
+        match newest {
+            Some(newest) => {
+                *self = newest.clone();
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 impl IssueDetail {
     pub fn threaded_comments(&self) -> Vec<ThreadedComment<'_>> {
         use std::collections::{HashMap, HashSet};

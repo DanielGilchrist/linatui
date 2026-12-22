@@ -1,7 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::{is_editor_submit, Compose, ComposeRecovery, Editor, EditorInput};
-use crate::api::{IssueId, TeamId};
+use crate::api::{Comment, IssueId, TeamId};
 use crate::tui::app::App;
 use crate::tui::cache::Remote;
 use crate::tui::focus::Direction;
@@ -10,53 +10,28 @@ use crate::tui::message::{ApiCommand, Effect, Effects};
 use crate::tui::overlay::{Confirm, Overlay};
 use crate::tui::status::Status;
 use crate::tui::update::input::is_plain;
-use crate::tui::update::issue::require;
-use crate::tui::update::{Outcome, Report};
+use crate::tui::update::Outcome;
 
-pub(crate) fn open_reply_editor(app: &mut App) -> Report {
-    let picked = app.comment_cursor().and_then(|selected| {
-        let detail = app.open_detail()?;
-        let parent_id = detail
-            .threaded_comments()
-            .get(selected)?
-            .comment
-            .reply_parent();
+fn picked<T>(app: &App, read: impl FnOnce(&Comment) -> T) -> Option<(IssueId, TeamId, T)> {
+    let detail = app.open_detail()?;
+    let comment = app.selected_comment()?;
 
-        Some((detail.id.clone(), detail.team_id.clone(), parent_id))
-    });
-
-    match picked {
-        Some((issue_id, team_id, parent_id)) => {
-            open_editor(app, issue_id, Compose::Reply { parent_id }, team_id, None).into()
-        }
-        None => Report::status(Status::NoComments),
-    }
+    Some((detail.id.clone(), detail.team_id.clone(), read(comment)))
 }
 
-pub(crate) fn open_edit_editor(app: &mut App) -> Report {
-    let Some(selected) = app.comment_cursor() else {
-        return Report::status(Status::NoComments);
+pub(crate) fn open_reply_editor(app: &mut App) -> Effects {
+    let Some((issue_id, team_id, parent_id)) = picked(app, Comment::reply_parent) else {
+        return Effects::default();
     };
 
-    let picked = app.open_detail().and_then(|detail| {
-        detail.threaded_comments().get(selected).map(|threaded| {
-            (
-                detail.id.clone(),
-                detail.team_id.clone(),
-                threaded.comment.id.clone(),
-                threaded.comment.body.clone(),
-                threaded.comment.is_mine,
-            )
-        })
-    });
+    open_editor(app, issue_id, Compose::Reply { parent_id }, team_id, None)
+}
 
-    let Some((issue_id, team_id, comment_id, body, is_mine)) = picked else {
-        return Effects::default().into();
+pub(crate) fn open_edit_editor(app: &mut App) -> Effects {
+    let own = picked(app, |comment| (comment.id.clone(), comment.body.clone()));
+    let Some((issue_id, team_id, (comment_id, body))) = own else {
+        return Effects::default();
     };
-
-    if !is_mine {
-        return Report::status(Status::NotYourComment);
-    }
 
     open_editor(
         app,
@@ -65,31 +40,12 @@ pub(crate) fn open_edit_editor(app: &mut App) -> Report {
         team_id,
         Some(&body),
     )
-    .into()
 }
 
-pub(crate) fn open_delete_comment(app: &mut App) -> Report {
-    let Some(selected) = app.comment_cursor() else {
-        return Report::status(Status::NoComments);
+pub(crate) fn open_delete_comment(app: &mut App) {
+    let Some((issue_id, _, comment_id)) = picked(app, |comment| comment.id.clone()) else {
+        return;
     };
-
-    let picked = app.open_detail().and_then(|detail| {
-        detail.threaded_comments().get(selected).map(|threaded| {
-            (
-                detail.id.clone(),
-                threaded.comment.id.clone(),
-                threaded.comment.is_mine,
-            )
-        })
-    });
-
-    let Some((issue_id, comment_id, is_mine)) = picked else {
-        return Effects::default().into();
-    };
-
-    if !is_mine {
-        return Report::status(Status::NotYourComment);
-    }
 
     app.set_overlay(Overlay::Confirm(Confirm {
         message: "Delete this comment?".into(),
@@ -98,17 +54,14 @@ pub(crate) fn open_delete_comment(app: &mut App) -> Report {
             comment_id,
         }),
     }));
-
-    Effects::default().into()
 }
 
-pub(crate) fn open_comment_input(app: &mut App) -> Report {
-    let target = match require(app.action_target(), Status::NeedHighlightedIssue) {
-        Ok(target) => target,
-        Err(status) => return Report::status(status),
+pub(crate) fn open_comment_input(app: &mut App) -> Effects {
+    let Some(target) = app.action_target() else {
+        return Effects::default();
     };
 
-    open_editor(app, target.id, Compose::Comment, target.team_id, None).into()
+    open_editor(app, target.id, Compose::Comment, target.team_id, None)
 }
 
 pub(crate) fn place_editor(

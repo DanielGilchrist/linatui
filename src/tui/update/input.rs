@@ -6,7 +6,7 @@ use super::nav::{back, enter, jump_edge, move_selection, scroll_half, swap_face,
 use super::{Outcome, StatusEdit};
 use crate::api::Credential;
 use crate::tui::accounts::AccountOrigin;
-use crate::tui::action::{self, Action, ConfirmInput, InputInput};
+use crate::tui::action::{self, Action, Answer, ConfirmInput, Guide, InputInput};
 use crate::tui::app::App;
 use crate::tui::comments;
 use crate::tui::feed::reload;
@@ -32,7 +32,7 @@ pub(crate) fn apply_outcome(app: &mut App, outcome: Outcome) -> Commands {
             commands,
             status,
         } => {
-            app.set_overlay(overlay);
+            app.set_overlay(*overlay);
 
             if let StatusEdit::Set(status) = status {
                 app.ui.status = Some(status);
@@ -40,36 +40,47 @@ pub(crate) fn apply_outcome(app: &mut App, outcome: Outcome) -> Commands {
 
             commands
         }
-        Outcome::Act { under, action } => {
-            app.set_overlay(under);
-            apply_action(app, action).into()
+        Outcome::Act { pressed, action } => {
+            app.set_overlay(Overlay::None);
+            attempt(app, action, pressed).into()
         }
     }
 }
 
 pub(crate) fn browse(app: &mut App, key: KeyEvent) -> Effects {
-    let action = Action::from_key(app.focus(), key).filter(|&action| action::applies(app, action));
+    let pressed = action::key_name(key);
 
-    match action {
-        Some(action) => apply_action(app, action),
-        None => {
-            if !app.ui.status.as_ref().is_some_and(Status::is_error) {
-                app.ui.status = Some(Status::DeadKey(key_name(key)));
-            }
-
-            Effects::default()
-        }
+    match Action::from_key(app.focus(), key) {
+        Some(action) => attempt(app, action, pressed),
+        None => dead_key(app, pressed),
     }
 }
 
-fn key_name(key: KeyEvent) -> String {
-    let symbol = action::key_symbol(key.code);
+fn attempt(app: &mut App, action: Action, pressed: String) -> Effects {
+    let answer = Guide::new(app).answer(action);
 
-    if key.modifiers.contains(KeyModifiers::CONTROL) {
-        format!("ctrl-{symbol}")
-    } else {
-        symbol
+    match answer {
+        Answer::Acts => perform(app, action),
+        Answer::NotYet(refusal) | Answer::Declines(refusal) => {
+            app.ui.status = Some(refusal);
+
+            Effects::default()
+        }
+        Answer::Silent => {
+            app.ui.status = None;
+
+            Effects::default()
+        }
+        Answer::Unused => dead_key(app, pressed),
     }
+}
+
+fn dead_key(app: &mut App, pressed: String) -> Effects {
+    if !app.ui.status.as_ref().is_some_and(Status::is_error) {
+        app.ui.status = Some(Status::DeadKey(pressed));
+    }
+
+    Effects::default()
 }
 
 pub(crate) fn open_prefix(under: PrefixUnder) -> Overlay {
@@ -99,7 +110,7 @@ pub(crate) fn open_edit_prefix() -> Overlay {
 pub(crate) fn apply_prefix(prefix: Prefix, key: KeyEvent) -> Outcome {
     match prefix.under {
         PrefixUnder::Browse => match prefix.keymap.resolve(key) {
-            Some(action) => Outcome::act(Overlay::None, action),
+            Some(action) => Outcome::act(action::key_name(key), action),
             None => Outcome::close(),
         },
         PrefixUnder::Picker(mut picker) => {
@@ -207,7 +218,7 @@ pub(crate) fn apply_help(mut help: Help, key: KeyEvent) -> Outcome {
         }
         KeyCode::Enter => {
             return match help.chosen() {
-                Some(entry) => Outcome::act(Overlay::None, entry.action),
+                Some(choice) => Outcome::act(choice.keys, choice.action),
                 None => Outcome::set(Overlay::Help(help)),
             };
         }
@@ -235,7 +246,7 @@ fn show(app: &mut App, overlay: Overlay) -> Effects {
     Effects::default()
 }
 
-pub(crate) fn apply_action(app: &mut App, action: Action) -> Effects {
+fn perform(app: &mut App, action: Action) -> Effects {
     app.ui.status = None;
 
     match action {
@@ -252,7 +263,7 @@ pub(crate) fn apply_action(app: &mut App, action: Action) -> Effects {
         Action::JumpToBottom => jump_edge(app, Edge::Bottom),
         Action::NextPanel => panels::cycle_panel(app, Direction::Next),
         Action::PrevPanel => panels::cycle_panel(app, Direction::Prev),
-        Action::JumpToPanel(index) => panels::jump_panel(app, index).write(app),
+        Action::JumpToPanel(index) => panels::jump_panel(app, index),
         Action::NextTab => panels::cycle_tab(app, Direction::Next),
         Action::PrevTab => panels::cycle_tab(app, Direction::Prev),
         Action::EnterMain => enter(app, app.front()),
@@ -278,16 +289,18 @@ pub(crate) fn apply_action(app: &mut App, action: Action) -> Effects {
         Action::KeepTab => panels::keep_peek(app).write(app),
         Action::GoToNew => panels::go_to_new(app).write(app),
         Action::SeeAll => panels::see_all(app).write(app),
-        Action::ToggleDone => panels::toggle_done(app).write(app),
+        Action::ToggleDone => panels::toggle_done(app),
         Action::ToggleQueued => panels::toggle_queued(app).write(app),
-        Action::QueueEarlier => panels::move_queued(app, Direction::Prev).write(app),
-        Action::QueueLater => panels::move_queued(app, Direction::Next).write(app),
-        Action::Fold => {
-            panels::fold(app, false);
+        Action::QueueEarlier => {
+            panels::move_queued(app, Direction::Prev);
             Effects::default()
         }
-        Action::Unfold => {
-            panels::fold(app, true);
+        Action::QueueLater => {
+            panels::move_queued(app, Direction::Next);
+            Effects::default()
+        }
+        Action::Fold | Action::Unfold => {
+            panels::toggle_fold(app);
             Effects::default()
         }
         Action::ToggleClosed => {
@@ -306,29 +319,41 @@ pub(crate) fn apply_action(app: &mut App, action: Action) -> Effects {
             app,
             Overlay::Input(Input::new(InputPurpose::Search, "Search every ticket")),
         ),
-        Action::Find => open_find(app).write(app),
-        Action::FindNext => find_step(app, Direction::Next).write(app),
-        Action::FindPrev => find_step(app, Direction::Prev).write(app),
+        Action::Find => {
+            open_find(app);
+            Effects::default()
+        }
+        Action::FindNext => {
+            find_step(app, Direction::Next);
+            Effects::default()
+        }
+        Action::FindPrev => {
+            find_step(app, Direction::Prev);
+            Effects::default()
+        }
         Action::BrowseRecent => panels::browse_recent(app),
         Action::ClearRecent => {
             clear_recent(app);
             Effects::default()
         }
         Action::Reload => reload(app),
-        Action::OpenInBrowser => open_in_browser(app).write(app),
+        Action::OpenInBrowser => open_in_browser(app),
         Action::YankUrl => yank_url(app).write(app),
         Action::Edit => show(app, open_edit_prefix()),
-        Action::SetStatus => open_status_picker(app).write(app),
-        Action::Assign => open_assign_picker(app).write(app),
-        Action::SetPriority => open_priority_picker(app).write(app),
-        Action::SetLabels => open_labels(app).write(app),
-        Action::Comment => comments::open_comment_input(app).write(app),
-        Action::Reply => comments::open_reply_editor(app).write(app),
-        Action::EditComment => comments::open_edit_editor(app).write(app),
-        Action::DeleteComment => comments::open_delete_comment(app).write(app),
+        Action::SetStatus => open_status_picker(app),
+        Action::Assign => open_assign_picker(app),
+        Action::SetPriority => open_priority_picker(app),
+        Action::SetLabels => open_labels(app),
+        Action::Comment => comments::open_comment_input(app),
+        Action::Reply => comments::open_reply_editor(app),
+        Action::EditComment => comments::open_edit_editor(app),
+        Action::DeleteComment => {
+            comments::open_delete_comment(app);
+            Effects::default()
+        }
         Action::React => open_reactions(app),
-        Action::ViewImage => open_image_view(app).write(app),
-        Action::ToggleImages => toggle_images(app).write(app),
+        Action::ViewImage => open_image_view(app),
+        Action::ToggleImages => toggle_images(app),
         Action::Workspaces => accounts::open_picker(app),
         Action::Problems => {
             problems::open(app);

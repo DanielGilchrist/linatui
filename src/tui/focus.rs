@@ -57,6 +57,13 @@ pub enum Direction {
 }
 
 impl Direction {
+    pub fn reversed(self) -> Self {
+        match self {
+            Direction::Prev => Direction::Next,
+            Direction::Next => Direction::Prev,
+        }
+    }
+
     pub fn wrap(self, index: usize, len: NonZeroUsize) -> usize {
         let len = len.get();
 

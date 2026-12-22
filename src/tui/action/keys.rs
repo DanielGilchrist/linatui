@@ -1,8 +1,10 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::bindings::{
-    COMMON, CONFIRM, CONVERSATION_KEYS, CTRL, INPUT, LIST_KEYS, MAIN_KEYS, PICKER,
+    Layer, COMMON, CONFIRM, CONVERSATION_KEYS, CTRL, GO_GROUP, INPUT, LIST_KEYS, MAIN_KEYS,
+    PANEL_KEYS, PICKER,
 };
+use super::keymap::{key_name, key_symbol};
 use crate::tui::focus::{Face, Focus};
 
 pub fn is_quit(key: &KeyEvent) -> bool {
@@ -97,29 +99,77 @@ pub enum InputInput {
     Erase,
 }
 
+fn layers(focus: Focus) -> &'static [Layer] {
+    match focus {
+        Focus::List => &[LIST_KEYS, COMMON],
+        Focus::Main(Face::Ticket) => &[MAIN_KEYS, COMMON],
+        Focus::Main(Face::Conversation) => &[CONVERSATION_KEYS, MAIN_KEYS, COMMON],
+    }
+}
+
+fn resolve(layer: Layer, code: KeyCode) -> Option<Action> {
+    layer
+        .iter()
+        .find(|(_, keys)| keys.contains(&code))
+        .map(|(action, _)| *action)
+}
+
+fn keys_of(layer: Layer, action: Action) -> impl Iterator<Item = KeyCode> {
+    layer
+        .iter()
+        .filter(move |(bound, _)| *bound == action)
+        .flat_map(|(_, keys)| keys.iter().copied())
+}
+
 impl Action {
     pub fn from_key(focus: Focus, key: KeyEvent) -> Option<Action> {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            return CTRL.resolve(key);
+            return resolve(CTRL, key.code);
         }
 
         if key.modifiers.contains(KeyModifiers::ALT) {
             return None;
         }
 
-        if let KeyCode::Char(c @ '1'..='9') = key.code {
-            return Some(Action::JumpToPanel(c as usize - '1' as usize));
+        if let KeyCode::Char(c) = key.code {
+            if let Some(panel) = PANEL_KEYS.iter().position(|key| *key == c) {
+                return Some(Action::JumpToPanel(panel));
+            }
         }
 
-        let own = match focus {
-            Focus::List => LIST_KEYS.resolve(key),
-            Focus::Main(Face::Ticket) => MAIN_KEYS.resolve(key),
-            Focus::Main(Face::Conversation) => CONVERSATION_KEYS
-                .resolve(key)
-                .or_else(|| MAIN_KEYS.resolve(key)),
-        };
+        layers(focus)
+            .iter()
+            .find_map(|layer| resolve(layer, key.code))
+    }
 
-        own.or_else(|| COMMON.resolve(key))
+    pub fn keys(self, focus: Focus) -> Option<String> {
+        self.single_key(focus)
+            .map(key_name)
+            .or_else(|| self.after_go(focus))
+    }
+
+    fn single_key(self, focus: Focus) -> Option<KeyEvent> {
+        let panel = match self {
+            Action::JumpToPanel(panel) => PANEL_KEYS.get(panel).copied().map(KeyCode::Char),
+            _ => None,
+        };
+        let plain = layers(focus)
+            .iter()
+            .flat_map(|layer| keys_of(layer, self))
+            .chain(panel)
+            .map(|code| KeyEvent::new(code, KeyModifiers::NONE));
+        let with_ctrl = keys_of(CTRL, self).map(|code| KeyEvent::new(code, KeyModifiers::CONTROL));
+
+        plain
+            .chain(with_ctrl)
+            .find(|key| Action::from_key(focus, *key) == Some(self))
+    }
+
+    fn after_go(self, focus: Focus) -> Option<String> {
+        let go = Action::GoPrefix.single_key(focus)?;
+        let then = GO_GROUP.first_key(self)?;
+
+        Some(format!("{}{}", key_name(go), key_symbol(then)))
     }
 }
 

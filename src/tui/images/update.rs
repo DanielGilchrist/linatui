@@ -8,30 +8,22 @@ use crate::tui::focus::Direction;
 use crate::tui::message::{Commands, Effect, Effects, ImageCommand, ImageFailure};
 use crate::tui::overlay::Overlay;
 use crate::tui::render::image::{EncodeFailure, Encoded};
-use crate::tui::status::Status;
-use crate::tui::update::{Outcome, Report};
+use crate::tui::update::Outcome;
 
-pub(crate) fn toggle_images(app: &mut App) -> Report {
+pub(crate) fn toggle_images(app: &mut App) -> Effects {
     let urls = toggle_targets(app);
 
-    if urls.is_empty() {
-        return Report::status(Status::NoImages);
-    }
-
     if !app.workspace.toggle_images(&urls) {
-        return Effects::default().into();
+        return Effects::default();
     }
 
-    let effects = urls
-        .into_iter()
+    urls.into_iter()
         .filter(|url| app.workspace.begin_image(url, app.now))
         .map(|url| Effect::Image(ImageCommand::Fetch { url }))
-        .collect::<Effects>();
-
-    effects.into()
+        .collect()
 }
 
-pub(crate) fn open_image_view(app: &mut App) -> Report {
+pub(crate) fn open_image_view(app: &mut App) -> Effects {
     let urls = gallery_urls(app);
 
     match ImageView::open(urls) {
@@ -39,9 +31,9 @@ pub(crate) fn open_image_view(app: &mut App) -> Report {
             let effects = access_view_image(app, &view);
             app.set_overlay(Overlay::Image(view));
 
-            effects.into()
+            effects
         }
-        None => Report::status(Status::NoImages),
+        None => Effects::default(),
     }
 }
 
@@ -64,7 +56,7 @@ fn selected_comment_urls(app: &App, index: usize) -> Vec<ImageUrl> {
     )
 }
 
-fn toggle_targets(app: &App) -> Vec<ImageUrl> {
+pub(crate) fn toggle_targets(app: &App) -> Vec<ImageUrl> {
     match app.comment_cursor() {
         Some(index) => selected_comment_urls(app, index),
         None => urls_of(std::iter::once(
@@ -73,7 +65,7 @@ fn toggle_targets(app: &App) -> Vec<ImageUrl> {
     }
 }
 
-fn gallery_urls(app: &App) -> Vec<ImageUrl> {
+pub(crate) fn gallery_urls(app: &App) -> Vec<ImageUrl> {
     let rendered = app.workspace.detail_markdown();
 
     match app.comment_cursor() {
@@ -122,7 +114,7 @@ pub(crate) fn apply_image(app: &mut App, mut view: ImageView, key: KeyEvent) -> 
 }
 
 pub fn after_render(app: &mut App) -> Commands {
-    let drawn = std::mem::take(&mut app.ui.drawn_images);
+    let drawn = std::mem::take(&mut app.ui.drawn.images);
 
     drawn
         .into_iter()

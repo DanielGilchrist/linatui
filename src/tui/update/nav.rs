@@ -1,6 +1,6 @@
 use ratatui::widgets::ListState;
 
-use crate::tui::app::{App, Zoom};
+use crate::tui::app::{App, Settling, WayBack, Zoom};
 use crate::tui::feed::load_more_here;
 use crate::tui::focus::{Direction, Edge, Face, Focus, Reveal};
 use crate::tui::message::{ApiCommand, Effect, Effects, StoreCommand};
@@ -44,21 +44,17 @@ pub(crate) fn swap_face(app: &mut App) -> Effects {
 }
 
 pub(crate) fn back(app: &mut App) -> Effects {
-    if app.ui.find_query.take().is_some() {
-        return Effects::default();
+    match app.way_back() {
+        Some(WayBack::StopFinding) => app.ui.find_query = None,
+        Some(WayBack::LeaveMain) => {
+            app.leave_main();
+        }
+        Some(WayBack::Unzoom) => app.ui.zoom = Zoom::Normal,
+        Some(WayBack::ClosePeek) => return close_peek(app),
+        None => {}
     }
 
-    if app.focus() != Focus::List {
-        app.leave_main();
-        return Effects::default();
-    }
-
-    if app.ui.zoom == Zoom::Full {
-        app.ui.zoom = Zoom::Normal;
-        return Effects::default();
-    }
-
-    close_peek(app)
+    Effects::default()
 }
 
 pub(crate) fn move_selection(app: &mut App, direction: Direction) -> Effects {
@@ -88,7 +84,7 @@ fn more_when_listing(app: &mut App) -> Effects {
 
 pub(crate) fn access_detail(app: &mut App) -> Effects {
     app.follow_selection();
-    app.ui.settling = None;
+    app.ui.settling = Settling::Settled;
 
     app.workspace
         .begin_detail_access(app.now)

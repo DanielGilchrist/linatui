@@ -1,7 +1,7 @@
 use super::{Feed, FeedKey, FeedRequest, HasId, FEED_REFRESH, INBOX_REFRESH, PREFETCH_MARGIN};
 use crate::api::{IssueFilter, IssueId, IssueSummary, NotificationItem, Page, SavedView, Team};
 use crate::tui::accounts::AuthState;
-use crate::tui::app::App;
+use crate::tui::app::{App, Settling};
 use crate::tui::cache::RefreshPolicy;
 use crate::tui::focus::Reveal;
 use crate::tui::message::{ApiCommand, Commands, Effect, Effects, StoreCommand};
@@ -205,7 +205,7 @@ pub(crate) fn reload(app: &mut App) -> Effects {
 
     if !app.workspace.detail().in_flight() {
         if let Some(target) = app.workspace.begin_detail() {
-            app.ui.settling = None;
+            app.ui.settling = Settling::Settled;
             effects.push(Effect::Api(ApiCommand::LoadDetail {
                 target,
                 reveal: Reveal::Keep,
@@ -407,10 +407,6 @@ pub(crate) fn commit_inbox(
 
     if !app.apply_inbox(request, page) {
         return Commands::default();
-    }
-
-    for (target, read) in app.workspace.marking.clone() {
-        app.workspace.mark(&target, read);
     }
 
     app.clear_transient_status();

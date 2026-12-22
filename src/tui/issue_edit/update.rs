@@ -13,45 +13,40 @@ use crate::tui::message::{ApiCommand, Effect, Effects};
 use crate::tui::overlay::{Confirm, Input, InputPurpose, Overlay, PrefixUnder};
 use crate::tui::status::Status;
 use crate::tui::update::input::{is_plain, open_prefix};
-use crate::tui::update::issue::require;
 use crate::tui::update::nav::clamp_selection;
-use crate::tui::update::{Outcome, Report};
+use crate::tui::update::Outcome;
 
 const STATES_REFRESH: RefreshPolicy = RefreshPolicy::new(60 * 60, 24 * 60 * 60);
 
 const MEMBERS_REFRESH: RefreshPolicy = RefreshPolicy::new(60 * 60, 24 * 60 * 60);
 
-pub(crate) fn open_status_picker(app: &mut App) -> Report {
-    let target = match require(app.action_target(), Status::NeedHighlightedIssue) {
-        Ok(target) => target,
-        Err(status) => return Report::status(status),
+pub(crate) fn open_status_picker(app: &mut App) -> Effects {
+    let Some(target) = app.action_target() else {
+        return Effects::default();
     };
 
-    open_picker(app, PickerKind::Status, target).into()
+    open_picker(app, PickerKind::Status, target)
 }
 
-pub(crate) fn open_assign_picker(app: &mut App) -> Report {
-    let target = match require(app.action_target(), Status::NeedHighlightedIssue) {
-        Ok(target) => target,
-        Err(status) => return Report::status(status),
+pub(crate) fn open_assign_picker(app: &mut App) -> Effects {
+    let Some(target) = app.action_target() else {
+        return Effects::default();
     };
 
-    open_picker(app, PickerKind::Assign(AssignOptions::Suggested), target).into()
+    open_picker(app, PickerKind::Assign(AssignOptions::Suggested), target)
 }
 
-pub(crate) fn open_priority_picker(app: &mut App) -> Report {
-    let target = match require(app.action_target(), Status::NeedHighlightedIssue) {
-        Ok(target) => target,
-        Err(status) => return Report::status(status),
+pub(crate) fn open_priority_picker(app: &mut App) -> Effects {
+    let Some(target) = app.action_target() else {
+        return Effects::default();
     };
 
-    open_picker(app, PickerKind::Priority, target).into()
+    open_picker(app, PickerKind::Priority, target)
 }
 
-pub(crate) fn open_labels(app: &mut App) -> Report {
-    let target = match require(app.action_target(), Status::NeedHighlightedIssue) {
-        Ok(target) => target,
-        Err(status) => return Report::status(status),
+pub(crate) fn open_labels(app: &mut App) -> Effects {
+    let Some(target) = app.action_target() else {
+        return Effects::default();
     };
     let current = current_labels(app);
 
@@ -64,7 +59,6 @@ pub(crate) fn open_labels(app: &mut App) -> Report {
     Effects::one(Effect::Api(ApiCommand::SearchLabels {
         query: String::new(),
     }))
-    .into()
 }
 
 fn current_labels(app: &App) -> Vec<Label> {

@@ -3,19 +3,19 @@ use std::collections::HashSet;
 use ratatui::layout::Size;
 use ratatui::style::Style;
 
-use super::cache::{Cache, CacheStatus, RefreshPolicy, Remote};
+use super::cache::{Cache, CacheStatus, RefreshPolicy, Remote, Stale};
 use super::markdown;
 use super::message::EncodeImage;
 use super::panels::{Panels, Query, Source, Tab};
 use super::render::image::{DrawnImage, EncodeFailure, Encoded, Loaded};
 use crate::api::{
     ImageUrl, IssueDetail, IssueFilter, IssueId, IssueNumber, IssueRef, IssueSummary,
-    NotificationItem, NotificationTarget, ParentIssue, SavedView, Session, StateOption, Team,
-    TeamId, Timestamp, User,
+    NotificationItem, NotificationTarget, Page, ParentIssue, SavedView, Session, StateOption,
+    TargetRef, Team, TeamId, Timestamp, User,
 };
 use crate::api::{ViewId, ViewPreferences};
 use crate::non_empty::NonEmpty;
-use crate::tui::feed::{Feed, FeedKey, FeedStore};
+use crate::tui::feed::{Feed, FeedKey, FeedRequest, FeedStore, Marks};
 use std::collections::HashMap;
 
 const IMAGE_REFRESH: RefreshPolicy = RefreshPolicy::new(24 * 60 * 60, 7 * 24 * 60 * 60);
@@ -61,7 +61,7 @@ pub struct WorkspaceData {
     pub session: Remote<Session>,
     pub feeds: FeedStore,
     pub inbox: Feed<NotificationItem>,
-    pub marking: Vec<(NotificationTarget, bool)>,
+    marks: Marks,
     pub panels: Panels,
     shown: Option<IssueId>,
     detail: Remote<IssueDetail>,
@@ -86,7 +86,7 @@ impl WorkspaceData {
             session: Remote::default(),
             feeds: FeedStore::default(),
             inbox: Feed::default(),
-            marking: Vec::new(),
+            marks: Marks::default(),
             panels: Panels::default(),
             shown: None,
             detail: Remote::default(),
@@ -199,6 +199,10 @@ impl WorkspaceData {
     pub fn absorb(&mut self, issues: &[IssueSummary]) {
         self.panels.refresh_queued(issues);
 
+        for kept in self.roots.iter_mut().chain(&mut self.recently_viewed) {
+            kept.catch_up(issues);
+        }
+
         let wanted: Vec<IssueNumber> = self
             .panels
             .sources()
@@ -214,9 +218,8 @@ impl WorkspaceData {
                 .iter()
                 .any(|number| number.to_string() == issue.identifier);
 
-            if is_root {
-                self.roots.retain(|root| root.id != issue.id);
-                self.roots.push(issue.clone());
+            if is_root && self.roots.iter().all(|root| root.id != issue.id) {
+                self.roots.push(self.newest(issue.clone()));
             }
         }
     }
@@ -230,7 +233,7 @@ impl WorkspaceData {
             session,
             feeds,
             inbox,
-            marking,
+            marks: _,
             panels: _,
             shown: _,
             detail,
@@ -250,7 +253,6 @@ impl WorkspaceData {
         session.cancel();
         detail.cancel();
         inbox.cancel();
-        marking.clear();
         saved_views.cancel();
         teams.cancel();
 
@@ -269,6 +271,8 @@ impl WorkspaceData {
         for image in images.values_mut() {
             image.cancel();
         }
+
+        self.note_inbox_loads();
     }
 
     pub fn detail_markdown(&self) -> &RenderedDetail {
@@ -385,19 +389,28 @@ impl WorkspaceData {
         };
         let identifier = number.to_string();
 
-        self.roots
-            .iter()
-            .chain(self.known_issues())
+        self.known_issues()
             .find(|issue| issue.identifier == identifier)
     }
 
     pub fn known_issues(&self) -> impl Iterator<Item = &IssueSummary> {
-        self.feeds
+        self.roots
             .iter()
-            .flat_map(|(_, feed)| feed.items())
+            .chain(self.feeds.iter().flat_map(|(_, feed)| feed.items()))
             .chain(self.inbox.items().iter().filter_map(|n| n.issue.as_ref()))
             .chain(&self.recently_viewed)
             .chain(&self.panels.memory().queue)
+    }
+
+    pub fn newest(&self, mut issue: IssueSummary) -> IssueSummary {
+        let detail = self
+            .detail
+            .value()
+            .filter(|detail| detail.id == issue.id)
+            .map(IssueSummary::from_detail);
+        issue.catch_up(self.known_issues().chain(&detail));
+
+        issue
     }
 
     pub fn parents(&self) -> Vec<&ParentIssue> {
@@ -504,18 +517,99 @@ impl WorkspaceData {
         }
     }
 
-    pub fn is_unread(&self, id: &IssueId) -> bool {
+    pub fn unread(&self) -> HashSet<TargetRef<'_>> {
+        let wanted: HashMap<TargetRef<'_>, bool> = self
+            .marks
+            .wanted()
+            .map(|(target, read)| (target.into(), read))
+            .collect();
+
         self.inbox
             .items()
             .iter()
-            .any(|item| !item.is_read && item.issue.as_ref().is_some_and(|issue| issue.id == *id))
+            .map(|item| (item.target_ref(), item.is_read))
+            .filter(|(target, is_read)| !wanted.get(target).copied().unwrap_or(*is_read))
+            .map(|(target, _)| target)
+            .collect()
     }
 
-    pub fn mark(&mut self, target: &NotificationTarget, read: bool) {
+    pub fn is_unread(&self, id: &IssueId) -> bool {
+        self.unread().contains(&TargetRef::Issue(id))
+    }
+
+    pub fn latest_about(&self, id: &IssueId) -> Option<&NotificationItem> {
+        self.inbox
+            .items()
+            .iter()
+            .filter(|item| item.issue.as_ref().is_some_and(|issue| issue.id == *id))
+            .min_by_key(|item| std::cmp::Reverse(item.created_at))
+    }
+
+    pub fn resend_marks(&mut self) -> Vec<(NotificationTarget, bool)> {
+        self.marks.resend()
+    }
+
+    pub fn begin_mark(&mut self, target: &NotificationTarget, read: bool) -> bool {
+        self.marks.want(target, read)
+    }
+
+    pub fn confirm_mark(&mut self, target: &NotificationTarget) -> Option<bool> {
+        let confirmed = self.marks.confirm(target, self.inbox.in_flight())?;
+
         for item in self.inbox.items_mut() {
             if item.target() == *target {
+                item.is_read = confirmed.read;
+            }
+        }
+
+        confirmed.send_next
+    }
+
+    pub fn fail_mark(&mut self, target: &NotificationTarget) {
+        self.marks.fail(target);
+        self.inbox.mark_stale();
+    }
+
+    pub fn hold_mark(&mut self, target: &NotificationTarget) {
+        self.marks.hold(target);
+    }
+
+    pub fn drop_held_marks(&mut self) -> bool {
+        let dropped = self.marks.drop_held();
+
+        if dropped {
+            self.inbox.mark_stale();
+        }
+
+        dropped
+    }
+
+    pub fn apply_inbox(
+        &mut self,
+        request: &FeedRequest,
+        mut page: Page<NotificationItem>,
+        now: Timestamp,
+    ) -> bool {
+        for item in &mut page.items {
+            if let Some(read) = self.marks.outran_a_load(&item.target()) {
                 item.is_read = read;
             }
+        }
+
+        let applied = self.inbox.apply(request, page, now);
+        self.note_inbox_loads();
+
+        applied
+    }
+
+    pub fn fail_inbox(&mut self, error: String) {
+        self.inbox.fail(error);
+        self.note_inbox_loads();
+    }
+
+    fn note_inbox_loads(&mut self) {
+        if !self.inbox.in_flight() {
+            self.marks.loads_finished();
         }
     }
 }

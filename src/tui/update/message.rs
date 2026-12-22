@@ -4,7 +4,7 @@ use crate::api::{
 };
 use crate::store::Account;
 use crate::tui::accounts::{self, AccountOrigin, AuthState, CheckOutcome};
-use crate::tui::app::App;
+use crate::tui::app::{App, Viewpoint};
 use crate::tui::cache::Stale;
 use crate::tui::comments;
 use crate::tui::feed::{access_visible, FeedRequest};
@@ -18,6 +18,8 @@ use crate::tui::status::Status;
 use crate::tui::{feed, images, issue_edit};
 
 use crate::tui::message::FeedPayload;
+
+pub(super) const MARKS_LOST: &str = "Your browser sign-in expired, so read marks weren't saved";
 
 enum Transition {
     SessionLoaded(Session),
@@ -182,8 +184,12 @@ fn commit(app: &mut App, transition: Transition) -> Commands {
         Transition::FeedApplied { request, feed } => feed::commit_feed(app, &request, feed),
         Transition::InboxApplied { request, page } => feed::commit_inbox(app, &request, page),
         Transition::NotificationsMarked(target) => {
-            settle_mark(app, &target);
-            Commands::default()
+            let next = app.workspace.confirm_mark(&target);
+
+            Effects::from(
+                next.map(|read| Effect::Api(ApiCommand::MarkNotifications { target, read })),
+            )
+            .into()
         }
         Transition::CustomViewsLoaded(views) => feed::commit_custom_views(app, views),
         Transition::ImageLoaded { url, image } => {
@@ -274,12 +280,14 @@ fn commit(app: &mut App, transition: Transition) -> Commands {
         Transition::RefreshFailed { workspace_key } => {
             if is_active_workspace(app, &workspace_key) {
                 app.session.expired();
-                problems::report(
-                    app,
-                    Report::new("Your browser sign-in expired and could not be refreshed")
-                        .with_detail("Sign in with the browser again from the workspaces picker."),
-                    Remedy::Workspaces,
-                );
+
+                let summary = if app.workspace.drop_held_marks() {
+                    MARKS_LOST
+                } else {
+                    "Your browser sign-in expired and could not be refreshed"
+                };
+
+                report_sign_in_lost(app, summary);
             }
 
             Commands::default()
@@ -301,18 +309,6 @@ fn is_active_workspace(app: &App, workspace_key: &str) -> bool {
     app.session.active_workspace() == Some(workspace_key)
 }
 
-fn settle_mark(app: &mut App, target: &NotificationTarget) {
-    let settled = app
-        .workspace
-        .marking
-        .iter()
-        .position(|(marking, _)| marking == target);
-
-    if let Some(at) = settled {
-        app.workspace.marking.remove(at);
-    }
-}
-
 fn reload_detail(app: &mut App, id: crate::api::IssueId, reveal: Reveal) -> Effects {
     app.workspace.forget_detail(&id);
 
@@ -328,23 +324,24 @@ fn reload_detail(app: &mut App, id: crate::api::IssueId, reveal: Reveal) -> Effe
 
 fn commit_detail(app: &mut App, detail: IssueDetail, reveal: Reveal) {
     let newest = comments::newest_comment(&detail).cloned();
-    let position = app.conversation_position();
+    let spot = app.comment_spot();
 
     if !app.workspace.set_detail(detail, app.now) {
         return;
     }
 
+    app.ui.drawn.conversation = None;
     app.clear_transient_status();
 
     if reveal == Reveal::NewestComment {
         app.ui.reading.comment = newest;
-        app.ui.reading.reveal_comment = true;
+        app.ui.reading.conversation = Viewpoint::Revealing { near: spot.near };
 
         if app.focus() == Focus::Main(Face::Ticket) {
             app.enter_main(Face::Conversation);
         }
     } else {
-        app.keep_comment_position(position);
+        app.keep_comment_spot(spot);
     }
 }
 
@@ -353,6 +350,7 @@ fn commit_failure(app: &mut App, target: FailureTarget, error: RequestError) -> 
         return accounts::commit_add_failure(app, origin, error);
     }
 
+    let expired = matches!(error, RequestError::Unauthorised(_));
     let (report, remedy, command) = match error {
         RequestError::Unauthorised(report) => (report, Remedy::Workspaces, reauthenticate(app)),
         RequestError::Other(report) => (report, Remedy::None, Commands::default()),
@@ -362,11 +360,13 @@ fn commit_failure(app: &mut App, target: FailureTarget, error: RequestError) -> 
     match target {
         FailureTarget::Session => app.workspace.session.fail(summary),
         FailureTarget::Feed(key) => app.workspace.feeds.get_or_default(&key).fail(summary),
-        FailureTarget::Inbox => app.workspace.inbox.fail(summary),
-        FailureTarget::MarkNotifications(target) => {
-            settle_mark(app, &target);
-            app.workspace.inbox.mark_stale();
-        }
+        FailureTarget::Inbox => app.workspace.fail_inbox(summary),
+        FailureTarget::MarkNotifications(target) => match app.session.auth() {
+            AuthState::Refreshing { .. } if expired => app.workspace.hold_mark(&target),
+            AuthState::Refreshing { .. }
+            | AuthState::Authenticated
+            | AuthState::Unauthenticated => app.workspace.fail_mark(&target),
+        },
         FailureTarget::CustomViews => app.workspace.saved_views.fail(summary),
         FailureTarget::Teams => app.workspace.teams.fail(summary),
         FailureTarget::Detail(target) => app.workspace.fail_detail(&target, summary),
@@ -399,6 +399,15 @@ fn commit_failure(app: &mut App, target: FailureTarget, error: RequestError) -> 
     report_failure(app, report, remedy);
 
     command
+}
+
+pub(super) fn report_sign_in_lost(app: &mut App, summary: &str) {
+    problems::report(
+        app,
+        Report::new(summary)
+            .with_detail("Sign in with the browser again from the workspaces picker."),
+        Remedy::Workspaces,
+    );
 }
 
 fn report_failure(app: &mut App, report: Report, remedy: Remedy) {

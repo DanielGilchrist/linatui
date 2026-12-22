@@ -1,19 +1,23 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use linear_tui::api::fixture::FixtureClient;
 use linear_tui::api::{
-    Credential, Cursor, IssueId, IssueSummary, Page, ParentIssue, Priority, SortBy, StateType,
-    Timestamp, WorkflowState,
+    Credential, Cursor, IssueId, IssueSummary, NotificationId, NotificationItem, OAuthToken, Page,
+    ParentIssue, Priority, SortBy, StateType, Timestamp, WorkflowState,
 };
 use linear_tui::store::Account;
+use linear_tui::tui::action::{Action, Entry, GO_GROUP};
 use linear_tui::tui::app::App;
 use linear_tui::tui::feed::FeedRequest;
-use linear_tui::tui::focus::{Face, Focus};
-use linear_tui::tui::message::{Commands, Effect, FeedPayload, Message, StoreCommand};
+use linear_tui::tui::focus::{Direction, Face, Focus};
+use linear_tui::tui::message::{
+    ApiCommand, Commands, Effect, FailureTarget, FeedPayload, Message, RequestError, StoreCommand,
+};
+use linear_tui::tui::overlay::{Help, Overlay};
 use linear_tui::tui::panels::{arrivals, unseen, Memory, Panels, RowKey, Setup, Source};
 use linear_tui::tui::render_to_string;
 use linear_tui::tui::run::settle;
 use linear_tui::tui::status::Status;
-use linear_tui::tui::update::{apply, handle_key, initial_commands, show_current};
+use linear_tui::tui::update::{apply, handle_key, initial_commands, reconnect, show_current, tick};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -339,19 +343,215 @@ async fn opening_a_ticket_puts_it_in_recently_viewed() {
     assert_eq!(driver.selected(), Some("DAN2-7"));
 }
 
+fn presses(keys: &str) -> Vec<KeyEvent> {
+    let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+    match keys {
+        "enter" => vec![plain(KeyCode::Enter)],
+        "esc" => vec![plain(KeyCode::Esc)],
+        "tab" => vec![plain(KeyCode::Tab)],
+        "space" => vec![plain(KeyCode::Char(' '))],
+        "ctrl-o" => vec![KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)],
+        letters => letters.chars().map(|c| plain(KeyCode::Char(c))).collect(),
+    }
+}
+
+fn action_of(focus: Focus, keys: &str) -> Option<Action> {
+    match presses(keys).as_slice() {
+        [only] => Action::from_key(focus, *only),
+        [first, then] if Action::from_key(focus, *first) == Some(Action::GoPrefix) => {
+            GO_GROUP.resolve(*then)
+        }
+        _ => None,
+    }
+}
+
+const PLACES: [&str; 14] = [
+    "",
+    "j",
+    "2",
+    "3",
+    "3u",
+    " j 2",
+    "\n",
+    "m",
+    "3\n",
+    "z",
+    "goteam:dan\n",
+    "gorecent\n",
+    "\n~gorecent\n",
+    "goDAN-10\n",
+];
+
 #[tokio::test]
 async fn every_key_the_help_lists_does_something() {
-    for place in ["", "2", "3", "\n", "m"] {
+    for place in PLACES {
         let mut driver = Driver::start().await;
         driver.press(place).await;
+        driver.frame();
 
-        for entry in linear_tui::tui::action::here(&driver.app).entries {
+        let focus = driver.app.focus();
+        let help = Help::new(&driver.app);
+
+        for choice in help.entries().flat_map(Entry::choices) {
+            let keys = choice.keys.as_str();
+            assert_eq!(
+                action_of(focus, keys),
+                Some(choice.action),
+                "{place:?}: {keys}"
+            );
+
+            let mut driver = Driver::start().await;
+            driver.press(place).await;
+            driver.frame();
+            driver.app.ui.status = None;
+
+            for key in presses(keys) {
+                handle_key(&mut driver.app, key);
+            }
+
             assert!(
-                linear_tui::tui::action::applies(&driver.app, entry.action),
-                "{place:?}: {} is listed but does nothing",
-                entry.keys
+                !matches!(
+                    driver.app.ui.status,
+                    Some(
+                        Status::DeadKey(_)
+                            | Status::NeedHighlightedIssue
+                            | Status::NoComments
+                            | Status::NoImages
+                            | Status::NoPanel(_)
+                            | Status::NotYourComment
+                            | Status::NothingToSearch
+                            | Status::MainHidden
+                            | Status::QueueSorted(_)
+                    )
+                ),
+                "{place:?}: {keys} is listed but says {:?}",
+                driver.app.ui.status
             );
         }
+    }
+}
+
+fn listed(app: &App) -> Vec<(String, String)> {
+    Help::new(app)
+        .entries()
+        .map(|entry| (entry.keys(), entry.label().to_string()))
+        .collect()
+}
+
+#[tokio::test]
+async fn help_while_reading_leaves_out_the_list_keys() {
+    let mut driver = Driver::start().await;
+    driver.press("\n").await;
+
+    let keys: Vec<String> = listed(&driver.app)
+        .into_iter()
+        .map(|(keys, _)| keys)
+        .collect();
+
+    for list_only in ["enter", "tab", "J K", "[ ]", "U", "."] {
+        assert!(!keys.iter().any(|key| key == list_only), "{list_only}");
+    }
+
+    assert!(keys.iter().any(|key| key == "1-9"));
+}
+
+#[tokio::test]
+async fn an_empty_conversation_offers_only_what_works_there() {
+    let mut driver = Driver::start().await;
+
+    while driver.app.has_comments() {
+        let before = driver.selected().map(String::from);
+        driver.press("j").await;
+        assert_ne!(driver.selected().map(String::from), before);
+    }
+
+    driver.press("m").await;
+    assert_eq!(driver.app.focus(), Focus::Main(Face::Conversation));
+
+    let listed = listed(&driver.app);
+
+    for absent in ["e", "+", "r", "d"] {
+        assert!(!listed.iter().any(|(keys, _)| keys == absent), "{absent}");
+    }
+
+    assert!(listed.contains(&("c".into(), "comment".into())));
+}
+
+#[tokio::test]
+async fn help_search_offers_each_direction_on_its_own() {
+    let mut driver = Driver::start().await;
+
+    driver.press("?] next\n").await;
+    assert_eq!(driver.app.workspace.panels.active_index(0), 1);
+
+    driver.press("?[ previous\n").await;
+    assert_eq!(driver.app.workspace.panels.active_index(0), 0);
+
+    driver.press("?panel 3\n").await;
+    assert_eq!(driver.app.workspace.panels.current(), 2);
+}
+
+#[tokio::test]
+async fn finished_rows_cannot_be_hidden_where_they_always_show() {
+    let mut driver = Driver::start().await;
+    driver.press("\n~gorecent\n").await;
+    assert_eq!(driver.app.here().show, Source::Recent);
+
+    driver.press(".").await;
+
+    assert_eq!(driver.app.ui.status, Some(Status::DeadKey(".".into())));
+    assert!(!driver.app.workspace.panels.shows_closed(&Source::Recent));
+}
+
+#[tokio::test]
+async fn seeing_everything_is_only_for_ticket_feeds() {
+    for place in ["2", "3"] {
+        let mut driver = Driver::start().await;
+        driver.press(place).await;
+        assert!(!listed(&driver.app).iter().any(|(keys, _)| keys == "U"));
+
+        driver.press("U").await;
+        assert_eq!(driver.app.ui.status, Some(Status::DeadKey("U".into())));
+    }
+}
+
+#[tokio::test]
+async fn a_view_loaded_while_the_open_picker_is_up_appears_in_it() {
+    let mut driver = Driver::start().await;
+    let views = std::mem::take(&mut driver.app.workspace.saved_views);
+    let name = views
+        .value()
+        .and_then(|views| views.first())
+        .map(|view| view.name.clone())
+        .unwrap_or_default();
+    assert!(!name.is_empty());
+
+    for key in presses("go") {
+        handle_key(&mut driver.app, key);
+    }
+    for _ in 0..20 {
+        handle_key(
+            &mut driver.app,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        );
+    }
+    let highlighted = picked(&driver.app);
+    assert!(highlighted.is_some());
+    assert!(!driver.frame().contains(&name));
+
+    driver.app.workspace.saved_views = views;
+
+    assert!(driver.frame().contains(&name));
+    assert_eq!(picked(&driver.app), highlighted);
+}
+
+fn picked(app: &App) -> Option<Source> {
+    match app.overlay() {
+        Overlay::Open(picker) => picker
+            .selected(&app.workspace)
+            .map(|candidate| candidate.source),
+        _ => None,
     }
 }
 
@@ -530,9 +730,8 @@ fn a_month_away_does_not_make_everything_new() -> TestResult {
 
     let memory = app.workspace.panels.memory().clone();
     app.now = Timestamp::from("2026-08-30T09:00:00Z");
-    app.workspace
-        .panels
-        .restore(Setup::parse(ASSIGNED), memory, app.now);
+    let now = app.now;
+    app.visit(|panels, left| panels.restore(Setup::parse(ASSIGNED), memory, now, left));
     load(&mut app, FeedRequest::Refresh, items, None)?;
 
     assert_eq!(unseen_here(&app), 0);
@@ -737,7 +936,7 @@ fn a_skips_an_arrival_it_cannot_show_and_leaves_that_tab_alone() -> TestResult {
 #[tokio::test]
 async fn a_refused_new_tab_leaves_no_feed_loading() -> TestResult {
     let mut driver = Driver::start().await;
-    driver.app.workspace.panels.adopt(Err("bad".into()));
+    driver.app.workspace.panels.cannot_read("bad".into());
     let source = Source::parse("assignee:me type:started")?;
 
     driver.press("Taassignee:me type:started\n").await;
@@ -748,6 +947,683 @@ async fn a_refused_new_tab_leaves_no_feed_loading() -> TestResult {
         .workspace
         .feed_for(&source)
         .is_none_or(|feed| !feed.in_flight()));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_panel_key_chosen_from_help_leaves_the_open_ticket() {
+    for (query, focus) in [("panel 2", 1), ("panel 1", 0)] {
+        let mut driver = Driver::start().await;
+        driver.press("\n").await;
+        assert_eq!(driver.app.focus(), Focus::Main(Face::Ticket));
+
+        driver.press(&format!("?{query}\n")).await;
+
+        assert_eq!(driver.app.focus(), Focus::List, "{query}");
+        assert_eq!(driver.app.workspace.panels.current(), focus, "{query}");
+        let listed = driver.app.selected_row().and_then(|row| row.key());
+        let open = driver.app.selected_issue().map(|issue| issue.id.clone());
+        assert_eq!(listed, open.map(RowKey::Issue), "{query}");
+    }
+}
+
+const INBOX: &str = "[[panel]]\ntab = [{ show = \"inbox\" }]\n";
+
+fn notification(number: u32, is_read: bool) -> NotificationItem {
+    NotificationItem {
+        id: NotificationId::from_raw(format!("n{number}")),
+        title: format!("Message {number}"),
+        what: "commented".into(),
+        issue: Some(issue(number)),
+        comment_id: None,
+        created_at: Timestamp::from_epoch(1000 - i64::from(number)),
+        is_read,
+        grouping_key: format!("g{number}"),
+    }
+}
+
+fn load_inbox(app: &mut App, items: Vec<NotificationItem>) {
+    apply(
+        app,
+        Message::InboxLoaded {
+            request: FeedRequest::Refresh,
+            page: Page::single(items),
+        },
+    );
+}
+
+fn marks_sent(commands: Commands) -> Vec<bool> {
+    match commands {
+        Commands::Effects(effects) => effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::Api(ApiCommand::MarkNotifications { read, .. }) => Some(read),
+                _ => None,
+            })
+            .collect(),
+        Commands::Runtime(_) => Vec::new(),
+    }
+}
+
+fn toggle_done(app: &mut App) -> Vec<bool> {
+    marks_sent(handle_key(
+        app,
+        KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE),
+    ))
+}
+
+fn marked(app: &mut App, number: u32) -> Vec<bool> {
+    marks_sent(apply(
+        app,
+        Message::NotificationsMarked(notification(number, false).target()),
+    ))
+}
+
+fn mark_failed(app: &mut App, number: u32) -> Vec<bool> {
+    marks_sent(apply(
+        app,
+        Message::Failed {
+            target: FailureTarget::MarkNotifications(notification(number, false).target()),
+            error: RequestError::Other("offline".into()),
+        },
+    ))
+}
+
+#[test]
+fn u_on_the_last_unread_goes_to_the_remaining_unread() -> TestResult {
+    let mut app = app_with(INBOX)?;
+    load_inbox(
+        &mut app,
+        vec![
+            notification(1, false),
+            notification(2, false),
+            notification(3, true),
+        ],
+    );
+    press(&mut app, 'j');
+
+    press(&mut app, 'u');
+
+    assert_eq!(selected(&app), Some("ENG-1"));
+
+    Ok(())
+}
+
+#[test]
+fn a_refresh_sent_before_the_mark_does_not_undo_it() -> TestResult {
+    let mut app = app_with(INBOX)?;
+    load_inbox(&mut app, vec![notification(1, false)]);
+    app.workspace.inbox.begin(&FeedRequest::Refresh);
+    toggle_done(&mut app);
+    marked(&mut app, 1);
+
+    load_inbox(&mut app, vec![notification(1, false)]);
+
+    assert!(app.workspace.inbox.items().iter().all(|item| item.is_read));
+    assert_eq!(unseen_here(&app), 0);
+
+    app.workspace.inbox.begin(&FeedRequest::Refresh);
+    load_inbox(&mut app, vec![notification(1, false)]);
+
+    assert_eq!(unseen_here(&app), 1, "a later refresh is believed");
+
+    Ok(())
+}
+
+#[test]
+fn a_failed_mark_returns_to_unread() -> TestResult {
+    let mut app = app_with(INBOX)?;
+    load_inbox(&mut app, vec![notification(1, false)]);
+
+    assert_eq!(toggle_done(&mut app), [true]);
+    assert_eq!(unseen_here(&app), 0);
+    mark_failed(&mut app, 1);
+
+    assert_eq!(unseen_here(&app), 1);
+
+    Ok(())
+}
+
+#[test]
+fn a_second_toggle_waits_for_the_first_so_the_last_one_wins() -> TestResult {
+    let mut app = app_with(INBOX)?;
+    load_inbox(&mut app, vec![notification(1, false)]);
+
+    assert_eq!(toggle_done(&mut app), [true]);
+    assert!(toggle_done(&mut app).is_empty());
+    assert_eq!(unseen_here(&app), 1);
+
+    assert_eq!(marked(&mut app, 1), [false]);
+    assert_eq!(unseen_here(&app), 1);
+    assert!(marked(&mut app, 1).is_empty());
+
+    assert_eq!(unseen_here(&app), 1);
+
+    Ok(())
+}
+
+#[test]
+fn a_failed_mark_that_was_already_toggled_back_sends_nothing() -> TestResult {
+    let mut app = app_with(INBOX)?;
+    load_inbox(&mut app, vec![notification(1, false)]);
+    toggle_done(&mut app);
+    toggle_done(&mut app);
+
+    assert!(mark_failed(&mut app, 1).is_empty());
+
+    assert_eq!(unseen_here(&app), 1);
+
+    Ok(())
+}
+
+fn updated_at(issue: IssueSummary, seconds: i64) -> IssueSummary {
+    IssueSummary {
+        updated_at: Timestamp::from_epoch(seconds),
+        ..issue
+    }
+}
+
+#[test]
+fn recent_and_a_tabs_root_keep_the_newest_copy_of_a_ticket() -> TestResult {
+    let mut app = app_with("[[panel]]\ntab = [{ show = \"ENG-1\" }, { show = \"recent\" }]\n")?;
+    let root = Source::parse("ENG-1")?;
+    let old = updated_at(issue(1), 10);
+    let new = updated_at(finished(issue(1)), 20);
+    app.record_recent(old.clone());
+
+    app.workspace.absorb(std::slice::from_ref(&new));
+    app.workspace.absorb(std::slice::from_ref(&old));
+
+    assert_eq!(
+        app.workspace.issues_in(&Source::Recent),
+        std::slice::from_ref(&new)
+    );
+    assert_eq!(app.workspace.root_of(&root), Some(&new));
+
+    app.record_recent(old);
+
+    assert_eq!(app.workspace.issues_in(&Source::Recent), [new]);
+
+    Ok(())
+}
+
+fn marks_resent(app: &mut App) -> Vec<bool> {
+    marks_sent(reconnect(app).into())
+}
+
+#[test]
+fn a_reconnect_sends_an_unconfirmed_mark_again() -> TestResult {
+    let mut app = app_with(INBOX)?;
+    load_inbox(&mut app, vec![notification(1, false)]);
+    toggle_done(&mut app);
+
+    assert_eq!(marks_resent(&mut app), [true]);
+    load_inbox(&mut app, vec![notification(1, false)]);
+    assert_eq!(unseen_here(&app), 0);
+
+    assert!(marked(&mut app, 1).is_empty());
+    assert_eq!(unseen_here(&app), 0);
+
+    Ok(())
+}
+
+#[test]
+fn a_reconnect_sends_the_last_of_two_toggles() -> TestResult {
+    let mut app = app_with(INBOX)?;
+    load_inbox(&mut app, vec![notification(1, false)]);
+    toggle_done(&mut app);
+    toggle_done(&mut app);
+
+    assert_eq!(marks_resent(&mut app), [false]);
+    assert!(marked(&mut app, 1).is_empty());
+
+    assert_eq!(unseen_here(&app), 1);
+
+    Ok(())
+}
+
+#[test]
+fn another_workspace_starts_with_no_marks() -> TestResult {
+    let mut app = app_with(INBOX)?;
+    load_inbox(&mut app, vec![notification(1, false)]);
+    toggle_done(&mut app);
+
+    app.reset_workspace();
+
+    assert!(marks_resent(&mut app).is_empty());
+    load_inbox(&mut app, vec![notification(1, false)]);
+    assert_eq!(unseen(&app.workspace, &Source::Inbox), 1);
+
+    Ok(())
+}
+
+#[test]
+fn queueing_a_ticket_keeps_the_newest_copy_seen() -> TestResult {
+    let mut app = app_with(ASSIGNED)?;
+    let new = updated_at(issue(1), 20);
+    app.record_recent(new.clone());
+    load(
+        &mut app,
+        FeedRequest::Refresh,
+        vec![updated_at(issue(1), 10)],
+        None,
+    )?;
+
+    press(&mut app, ' ');
+
+    assert_eq!(app.workspace.issues_in(&Source::Queue), [new]);
+
+    Ok(())
+}
+
+#[test]
+fn a_tabs_root_starts_as_the_newest_copy_seen() -> TestResult {
+    let mut app = app_with("[[panel]]\ntab = [{ show = \"ENG-1\" }]\n")?;
+    let new = updated_at(issue(1), 20);
+    app.record_recent(new.clone());
+
+    app.workspace.absorb(&[updated_at(issue(1), 10)]);
+
+    assert_eq!(app.workspace.root_of(&Source::parse("ENG-1")?), Some(&new));
+
+    Ok(())
+}
+
+const QUEUE: &str = "[[panel]]\ntab = [{ show = \"queue\" }]\n";
+
+fn lists(app: &App, keys: &str) -> bool {
+    listed(app).iter().any(|(listed, _)| listed == keys)
+}
+
+#[test]
+fn moving_past_either_end_of_the_queue_says_so() -> TestResult {
+    let mut app = app_with(QUEUE)?;
+    app.workspace.panels.memory_mut().queue = vec![issue(1), issue(2)];
+
+    press(&mut app, '<');
+    assert_eq!(app.ui.status, Some(Status::AtQueueEdge(Direction::Prev)));
+    assert!(lists(&app, "< >"));
+
+    press(&mut app, '>');
+    assert_eq!(app.ui.status, None);
+    assert_eq!(shown(&app), [row(2), row(1)]);
+
+    press(&mut app, '>');
+    assert_eq!(app.ui.status, Some(Status::AtQueueEdge(Direction::Next)));
+    assert_eq!(shown(&app), [row(2), row(1)]);
+
+    Ok(())
+}
+
+#[test]
+fn scrolling_the_ticket_from_the_list_needs_it_on_screen() -> TestResult {
+    let mut app = app_with(ASSIGNED)?;
+    load(&mut app, FeedRequest::Refresh, vec![issue(1)], None)?;
+
+    render_to_string(&mut app, 160, 44);
+    assert!(lists(&app, "J K"));
+    press(&mut app, 'J');
+    assert_eq!(app.ui.status, None);
+
+    render_to_string(&mut app, 60, 20);
+    assert!(!lists(&app, "J K"));
+    press(&mut app, 'J');
+    assert_eq!(app.ui.status, Some(Status::MainHidden));
+
+    Ok(())
+}
+
+#[test]
+fn help_teaches_the_new_keys_when_nothing_is_new() -> TestResult {
+    let mut app = app_with(ASSIGNED)?;
+    load(&mut app, FeedRequest::Refresh, vec![issue(1)], None)?;
+    assert_eq!(unseen_here(&app), 0);
+
+    for key in ['a', 'U'] {
+        assert!(lists(&app, &key.to_string()), "{key}");
+        press(&mut app, key);
+        assert_eq!(app.ui.status, Some(Status::NothingNew), "{key}");
+    }
+
+    Ok(())
+}
+
+fn found(app: &App, query: &str) -> Vec<String> {
+    let mut help = Help::new(app);
+    help.query = query.into();
+
+    help.found().into_iter().map(|choice| choice.keys).collect()
+}
+
+#[test]
+fn help_finds_a_row_by_any_words_on_it() -> TestResult {
+    let mut app = app_with(QUEUE)?;
+    app.workspace.panels.memory_mut().queue = vec![issue(1), issue(2)];
+
+    assert_eq!(found(&app, "reorder"), ["<", ">"]);
+    assert_eq!(found(&app, "< > reorder"), ["<", ">"]);
+    assert_eq!(found(&app, "with that number"), ["1"]);
+    assert_eq!(found(&app, "scroll it from the list"), ["J", "K"]);
+
+    Ok(())
+}
+
+#[test]
+fn an_edit_with_no_ticket_is_refused_before_a_menu_opens() -> TestResult {
+    let mut app = app_with(ASSIGNED)?;
+
+    press(&mut app, 'e');
+
+    assert!(matches!(app.overlay(), Overlay::None));
+    assert_eq!(app.ui.status, Some(Status::NeedHighlightedIssue));
+
+    Ok(())
+}
+
+#[test]
+fn a_menu_choice_that_stopped_applying_is_refused() -> TestResult {
+    let mut app = app_with(ASSIGNED)?;
+    load(&mut app, FeedRequest::Refresh, vec![issue(1)], None)?;
+    press(&mut app, 'e');
+    assert!(matches!(app.overlay(), Overlay::Prefix(_)));
+    load(&mut app, FeedRequest::Refresh, Vec::new(), None)?;
+
+    press(&mut app, 's');
+
+    assert!(matches!(app.overlay(), Overlay::None));
+    assert_eq!(app.ui.status, Some(Status::NeedHighlightedIssue));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn help_says_the_way_back_once() {
+    let mut driver = Driver::start().await;
+    driver.press("\n").await;
+
+    let back = listed(&driver.app)
+        .into_iter()
+        .filter(|(keys, _)| keys == "esc")
+        .count();
+
+    assert_eq!(back, 1);
+}
+
+fn signed_in_inbox(items: Vec<NotificationItem>) -> TestResult<App> {
+    let mut app = app_with(INBOX)?;
+    app.session.upsert_account(Account {
+        workspace_key: "ws".into(),
+        org_name: "Dan".into(),
+        credential: Credential::OAuth(OAuthToken::new(
+            "access".into(),
+            Some("refresh".into()),
+            None,
+        )),
+    });
+    assert!(app.session.activate("ws"));
+    load_inbox(&mut app, items);
+
+    Ok(app)
+}
+
+fn mark_rejected(app: &mut App, number: u32) {
+    apply(
+        app,
+        Message::Failed {
+            target: FailureTarget::MarkNotifications(notification(number, false).target()),
+            error: RequestError::Unauthorised("401".into()),
+        },
+    );
+}
+
+fn said(app: &App) -> String {
+    app.ui
+        .status
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_mark_rejected_for_an_old_token_is_sent_again_after_the_refresh() -> TestResult {
+    let mut app = signed_in_inbox(vec![notification(1, false)])?;
+    toggle_done(&mut app);
+
+    mark_rejected(&mut app, 1);
+
+    assert_eq!(unseen_here(&app), 0);
+    assert!(marked(&mut app, 1).is_empty());
+    assert_eq!(unseen_here(&app), 0);
+    assert_eq!(marks_resent(&mut app), [true]);
+    assert!(marked(&mut app, 1).is_empty());
+    assert_eq!(unseen_here(&app), 0);
+
+    Ok(())
+}
+
+#[test]
+fn a_mark_that_fails_for_another_reason_during_a_refresh_is_not_sent_again() -> TestResult {
+    let mut app = signed_in_inbox(vec![notification(1, false), notification(2, false)])?;
+    toggle_done(&mut app);
+    toggle_done(&mut app);
+    mark_rejected(&mut app, 1);
+
+    apply(
+        &mut app,
+        Message::Failed {
+            target: FailureTarget::MarkNotifications(notification(2, false).target()),
+            error: RequestError::Other("no such notification".into()),
+        },
+    );
+
+    assert_eq!(unseen_here(&app), 1);
+    assert_eq!(marks_resent(&mut app), [true]);
+
+    Ok(())
+}
+
+#[test]
+fn a_failed_refresh_returns_the_held_mark_to_unread_and_says_so() -> TestResult {
+    let mut app = signed_in_inbox(vec![notification(1, false)])?;
+    toggle_done(&mut app);
+    mark_rejected(&mut app, 1);
+
+    apply(
+        &mut app,
+        Message::RefreshFailed {
+            workspace_key: "ws".into(),
+        },
+    );
+
+    assert_eq!(unseen_here(&app), 1);
+    assert!(
+        said(&app).contains("read marks weren't saved"),
+        "{}",
+        said(&app)
+    );
+    assert!(marks_resent(&mut app).is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn a_refresh_that_never_answers_returns_the_held_mark_to_unread_and_says_so() -> TestResult {
+    let mut app = signed_in_inbox(vec![notification(1, false)])?;
+    toggle_done(&mut app);
+    mark_rejected(&mut app, 1);
+    let later = Timestamp::from_epoch(app.now.epoch() + 10_000);
+
+    tick(&mut app, later);
+
+    assert_eq!(unseen_here(&app), 1);
+    assert!(
+        said(&app).contains("read marks weren't saved"),
+        "{}",
+        said(&app)
+    );
+
+    Ok(())
+}
+
+#[test]
+fn marking_a_tickets_messages_is_listed_only_while_some_are_unread() -> TestResult {
+    let mut app = app_with(ASSIGNED)?;
+    load(&mut app, FeedRequest::Refresh, vec![issue(1)], None)?;
+
+    load_inbox(&mut app, vec![notification(1, false)]);
+    assert!(lists(&app, "u"));
+
+    load_inbox(&mut app, vec![notification(1, true)]);
+    assert!(!lists(&app, "u"));
+    press(&mut app, 'u');
+    assert_eq!(app.ui.status, Some(Status::NothingUnread));
+
+    Ok(())
+}
+
+#[test]
+fn a_group_edge_is_told_apart_from_the_end_of_the_queue() -> TestResult {
+    let mut app = app_with("[[panel]]\ntab = [{ show = \"queue\", group = \"status\" }]\n")?;
+    let mut other = issue(2);
+    other.state.name = "Other".into();
+    app.workspace.panels.memory_mut().queue = vec![issue(1), other, issue(3)];
+
+    press(&mut app, '<');
+    assert_eq!(app.ui.status, Some(Status::AtQueueEdge(Direction::Prev)));
+
+    press(&mut app, 'j');
+    press(&mut app, '>');
+    assert_eq!(
+        app.selected_issue().map(|i| i.identifier.as_str()),
+        Some("ENG-3")
+    );
+    assert_eq!(app.ui.status, Some(Status::AtGroupEdge(Direction::Next)));
+    assert!(lists(&app, "< >"));
+
+    press(&mut app, 'j');
+    assert_eq!(
+        app.selected_issue().map(|i| i.identifier.as_str()),
+        Some("ENG-2")
+    );
+    assert!(!lists(&app, "< >"));
+    press(&mut app, '<');
+    assert_eq!(app.ui.status, Some(Status::AtGroupEdge(Direction::Prev)));
+    press(&mut app, '>');
+    assert_eq!(app.ui.status, Some(Status::AtQueueEdge(Direction::Next)));
+
+    Ok(())
+}
+
+fn find(app: &mut App, query: &str) {
+    press(app, '/');
+    for key in query.chars() {
+        press(app, key);
+    }
+    handle_key(app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+}
+
+fn footer_line(app: &mut App) -> String {
+    render_to_string(app, 160, 44)
+        .lines()
+        .last()
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[test]
+fn a_refusal_shows_beside_an_active_find() -> TestResult {
+    let mut app = app_with(QUEUE)?;
+    app.workspace.panels.memory_mut().queue = vec![issue(1), issue(2)];
+    find(&mut app, "ENG");
+
+    press(&mut app, '<');
+    let footer = footer_line(&mut app);
+    assert!(footer.contains("'ENG'"), "{footer}");
+    assert!(footer.contains("Already first"), "{footer}");
+    assert!(!footer.contains("exit"), "{footer}");
+
+    Ok(())
+}
+
+#[test]
+fn stepping_through_no_matches_says_so_once() -> TestResult {
+    let mut app = app_with(QUEUE)?;
+    app.workspace.panels.memory_mut().queue = vec![issue(1)];
+    find(&mut app, "zzz");
+
+    press(&mut app, 'n');
+    let footer = footer_line(&mut app);
+    let said = footer.to_lowercase().matches("no matches").count();
+    assert_eq!(said, 1, "{footer}");
+
+    Ok(())
+}
+
+#[test]
+fn an_unread_message_comes_before_a_newer_read_one() -> TestResult {
+    let mut app = app_with(INBOX)?;
+    load_inbox(
+        &mut app,
+        vec![notification(1, true), notification(2, false)],
+    );
+
+    assert_eq!(shown(&app), [row(2), row(1)]);
+
+    Ok(())
+}
+
+#[test]
+fn the_latest_message_about_a_ticket_is_the_newest() -> TestResult {
+    let mut app = app_with(INBOX)?;
+    let newer = notification(1, false);
+    let mut older = newer.clone();
+    older.id = NotificationId::from_raw("older");
+    older.created_at = Timestamp::from_epoch(1);
+    load_inbox(&mut app, vec![older, newer.clone()]);
+
+    assert_eq!(app.workspace.latest_about(&issue(1).id), Some(&newer));
+
+    Ok(())
+}
+
+#[test]
+fn a_way_back_that_leads_nowhere_only_clears_the_status() -> TestResult {
+    let mut app = app_with(ASSIGNED)?;
+    app.ui.status = Some(Status::NothingNew);
+
+    handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+    assert_eq!(app.ui.status, None);
+
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_inbox_load_stops_overriding_later_ones() -> TestResult {
+    let mut app = app_with(INBOX)?;
+    load_inbox(&mut app, vec![notification(1, false)]);
+    app.workspace.inbox.begin(&FeedRequest::Refresh);
+    toggle_done(&mut app);
+    marked(&mut app, 1);
+
+    app.workspace.cancel_in_flight();
+    load_inbox(&mut app, vec![notification(1, false)]);
+
+    assert_eq!(unseen_here(&app), 1);
+
+    Ok(())
+}
+
+#[test]
+fn merging_saved_recents_keeps_the_newest_copy_seen() -> TestResult {
+    let mut app = app_with(ASSIGNED)?;
+    let new = updated_at(issue(1), 20);
+    load(&mut app, FeedRequest::Refresh, vec![new.clone()], None)?;
+
+    app.merge_recent(vec![updated_at(issue(1), 10)]);
+
+    assert_eq!(app.workspace.issues_in(&Source::Recent), [new]);
 
     Ok(())
 }

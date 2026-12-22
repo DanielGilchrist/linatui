@@ -37,7 +37,7 @@ struct RenderArgs {
 
     #[arg(
         long,
-        help = "What to show: inbox, queue, a ticket, a view or a filter"
+        help = "What to show: inbox, queue, recent, a ticket, a view or a filter"
     )]
     show: Option<String>,
 
@@ -210,7 +210,7 @@ async fn headless_render(args: RenderArgs) -> Result<()> {
 
     if let Some(show) = &args.show {
         let source = Source::parse(show)?;
-        app.workspace.panels.peek(source);
+        app.visit(|panels, left| panels.peek(source, left));
     }
 
     show_settled(&mut app, api.as_ref()).await;

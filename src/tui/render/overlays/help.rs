@@ -9,7 +9,7 @@ use super::super::format::fit;
 use super::super::page::saturating_u16;
 use super::super::surfaces::padded_block;
 use super::super::theme::{self, Emphasis};
-use crate::tui::action::{self, Entry};
+use crate::tui::action::Entry;
 use crate::tui::layout;
 use crate::tui::overlay::Help;
 use crate::tui::render::image::DrawnImage;
@@ -18,23 +18,27 @@ use crate::tui::render::{clear, OverlayData, OverlayView};
 const WIDTH: u16 = 84;
 const STACKED_BELOW: u16 = 60;
 
-fn entry_line(entry: &Entry) -> Line<'static> {
+fn key_line(keys: &str, label: &str) -> Line<'static> {
     Line::from(vec![
-        theme::key(format!("{:>6}", entry.keys)),
-        Span::raw(format!("  {}", entry.label)),
+        theme::key(format!("{keys:>6}")),
+        Span::raw(format!("  {label}")),
     ])
 }
 
 fn titled(title: String, entries: &[Entry]) -> Vec<Line<'static>> {
     let mut lines = vec![Line::styled(title, theme::section())];
-    lines.extend(entries.iter().map(entry_line));
+    lines.extend(
+        entries
+            .iter()
+            .map(|entry| key_line(&entry.keys(), entry.label())),
+    );
 
     lines
 }
 
 fn draw_groups(help: &Help, frame: &mut Frame, area: Rect) {
-    let mut general = titled("Getting around".into(), &action::getting_around());
-    general.extend(titled("Anywhere".into(), &action::anywhere()));
+    let mut general = titled("Getting around".into(), &help.around);
+    general.extend(titled("Anywhere".into(), &help.anywhere));
 
     if area.width < STACKED_BELOW {
         let mut lines = titled(format!("On {}", help.here.name), &help.here.entries);
@@ -62,7 +66,7 @@ fn draw_found(help: &Help, frame: &mut Frame, area: Rect) {
 
     let items: Vec<ListItem> = found
         .iter()
-        .map(|entry| ListItem::new(entry_line(entry)))
+        .map(|choice| ListItem::new(key_line(&choice.keys, &choice.label)))
         .collect();
 
     frame.render_stateful_widget(
@@ -82,7 +86,7 @@ impl OverlayView for Help {
     }
 
     fn draw(&mut self, _: &OverlayData, frame: &mut Frame) -> Option<DrawnImage> {
-        let general = action::getting_around().len() + action::anywhere().len() + 2;
+        let general = self.around.len() + self.anywhere.len() + 2;
         let rows = general.max(self.here.entries.len() + 1);
         let area = frame.area();
         let height = saturating_u16(rows + 4).min(area.height);

@@ -158,7 +158,7 @@ fn confirm_removal(
             let rebuilt = Workspaces::new(&app.session).reselect(index);
 
             Outcome::Set {
-                overlay: Overlay::Workspaces(rebuilt),
+                overlay: Box::new(Overlay::Workspaces(rebuilt)),
                 commands: Commands::runtime(RuntimeCommand::ForgetAccount {
                     account: Box::new(removal.account),
                     was_active: removal.was_active,

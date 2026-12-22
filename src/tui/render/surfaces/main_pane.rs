@@ -11,7 +11,7 @@ use super::super::format::{column, fit, width};
 use super::super::page::{Page, Sizing};
 use super::super::theme::{self, Emphasis};
 use super::super::widgets::reaction_chips;
-use super::super::Pane;
+use super::super::{DrawnConversation, Pane};
 use super::padded_block;
 use crate::api::{
     CommentId, IssueDetail, IssueSummary, NotificationItem, PullRequest, PullRequestState,
@@ -148,31 +148,11 @@ fn measure(app: &mut App, face: Face, rect: Rect, page: &Page) {
             app.ui.drawn.ticket_text = page.texts();
         }
         Face::Conversation => {
-            app.ui.drawn.conversation = pane;
-            app.ui.drawn.comments = page.comments.clone();
-
-            if std::mem::take(&mut app.ui.reading.reveal_comment) {
-                reveal_comment(app, rows);
-            }
-
-            app.ui.reading.conversation = app.ui.reading.conversation.min(pane.scroll_max);
+            app.ui.drawn.conversation = Some(DrawnConversation {
+                pane,
+                comments: page.comments.clone(),
+            });
         }
-    }
-}
-
-fn reveal_comment(app: &mut App, rows: usize) {
-    let Some(&(from, to)) = app
-        .focused_selection()
-        .and_then(|at| app.ui.drawn.comments.get(at))
-    else {
-        return;
-    };
-    let top = app.ui.reading.conversation;
-
-    if to > top + rows {
-        app.ui.reading.conversation = from.min(to.saturating_sub(rows));
-    } else if from < top {
-        app.ui.reading.conversation = from.max(to.saturating_sub(rows));
     }
 }
 
@@ -241,12 +221,10 @@ fn draw_pane(
     titles: &Titles,
 ) {
     let focused = app.focus() == Focus::Main(face);
-    let (pane, from) = match face {
-        Face::Ticket => {
-            let pane = app.ui.drawn.ticket;
-            (pane, app.ui.reading.ticket.resolve(pane.scroll_max))
-        }
-        Face::Conversation => (app.ui.drawn.conversation, app.ui.reading.conversation),
+    let pane = app.ui.drawn.pane(face);
+    let from = match face {
+        Face::Ticket => app.ui.reading.ticket.resolve(pane.scroll_max),
+        Face::Conversation => app.conversation_top(),
     };
     let reachable = app.selected_issue().is_some();
     let mut block = padded_block(Emphasis::of_focus(focused))
@@ -275,7 +253,7 @@ fn draw_pane(
     frame.render_widget(block, rect);
 
     let drawn = page.draw(frame, inner, from, app.workspace.images(), app.ui.spinner);
-    app.ui.drawn_images.extend(drawn);
+    app.ui.drawn.images.extend(drawn);
 }
 
 fn remaining(more: usize, key: &'static str) -> Line<'static> {

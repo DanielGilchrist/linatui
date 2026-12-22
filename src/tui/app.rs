@@ -4,15 +4,15 @@ use super::comments::{conversation_order, Editor};
 use super::focus::{scrolled, Direction, Edge, Face, Focus, Scroll};
 use super::message::{Commands, RuntimeCommand};
 use super::overlay::{Confirm, Input, Overlay, Prefix};
-use super::panels::{listing, Listing, Place, Row, Source, Tab};
+use super::panels::{listing, Listing, Panels, Place, Row, Source, Tab};
 use super::problems::{Problems, ProblemsView};
-use super::render::image::DrawnImage;
-use super::render::Drawn;
+use super::render::{Drawn, DrawnConversation, Fits, Pane};
 use super::spinner::Spinner;
 use super::status::Status;
 use super::workspace::WorkspaceData;
 use crate::api::{
-    CommentId, IssueDetail, IssueId, IssueSummary, NotificationItem, Page, TeamId, Timestamp,
+    Comment, CommentId, IssueDetail, IssueId, IssueSummary, NotificationItem, Page, TeamId,
+    Timestamp,
 };
 use crate::store::PersistedCache;
 use crate::tui::feed::{FeedKey, FeedRequest};
@@ -45,6 +45,14 @@ impl Zoom {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WayBack {
+    StopFinding,
+    LeaveMain,
+    Unzoom,
+    ClosePeek,
+}
+
 pub struct FocusedIssue {
     pub id: IssueId,
     pub identifier: String,
@@ -68,18 +76,95 @@ impl FocusedIssue {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Reading {
     pub ticket: Scroll,
-    pub conversation: usize,
+    pub conversation: Viewpoint,
     pub comment: Option<CommentId>,
-    pub reveal_comment: bool,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Viewpoint {
+    Scrolled(Scroll),
+    Revealing { near: Scroll },
+}
+
+impl Default for Viewpoint {
+    fn default() -> Self {
+        Viewpoint::Scrolled(Scroll::Top)
+    }
+}
+
+impl Viewpoint {
+    fn scroll(self) -> Scroll {
+        match self {
+            Viewpoint::Scrolled(scroll) | Viewpoint::Revealing { near: scroll } => scroll,
+        }
+    }
+
+    fn top(self, drawn: &DrawnConversation, selected: usize) -> usize {
+        let Pane { rows, scroll_max } = drawn.pane;
+        let top = self.scroll().resolve(scroll_max);
+
+        let revealed = match (self, drawn.comments.get(selected)) {
+            (Viewpoint::Scrolled(_), _) | (Viewpoint::Revealing { .. }, None) => top,
+            (Viewpoint::Revealing { .. }, Some(&(from, to))) => {
+                if to > top + rows {
+                    from.min(to.saturating_sub(rows))
+                } else if from < top {
+                    from.max(to.saturating_sub(rows))
+                } else {
+                    top
+                }
+            }
+        };
+
+        revealed.min(scroll_max)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CommentSpot {
+    position: usize,
+    pub(crate) near: Scroll,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Settling {
+    #[default]
+    Settled,
+    JustMoved,
+    Pausing,
+}
+
+impl Settling {
+    pub fn advance(&mut self) -> bool {
+        let (next, settles) = match self {
+            Settling::Settled => (Settling::Settled, false),
+            Settling::JustMoved => (Settling::Pausing, false),
+            Settling::Pausing => (Settling::Settled, true),
+        };
+        *self = next;
+
+        settles
+    }
+}
+
+#[derive(Debug, Default)]
+enum Attention {
+    #[default]
+    List,
+    Reading {
+        issue: Box<IssueSummary>,
+        face: Face,
+    },
+}
+
+pub struct LeftMain(());
 
 pub struct Ui {
     pub zoom: Zoom,
-    focus: Focus,
-    held: Option<IssueSummary>,
+    attention: Attention,
     pub reading: Reading,
     pub drawn: Drawn,
-    pub settling: Option<u8>,
+    pub settling: Settling,
     pub window_focused: bool,
     pub polled_at: Timestamp,
     pub status: Option<Status>,
@@ -87,7 +172,6 @@ pub struct Ui {
     pub spinner: Spinner,
     overlay: Overlay,
     pub find_query: Option<String>,
-    pub drawn_images: Vec<DrawnImage>,
 }
 
 pub struct App {
@@ -105,11 +189,10 @@ impl App {
         Self {
             ui: Ui {
                 zoom: Zoom::Normal,
-                focus: Focus::List,
-                held: None,
+                attention: Attention::List,
                 reading: Reading::default(),
                 drawn: Drawn::default(),
-                settling: None,
+                settling: Settling::Settled,
                 window_focused: true,
                 polled_at: now,
                 status: None,
@@ -117,7 +200,6 @@ impl App {
                 spinner: Spinner::default(),
                 overlay: Overlay::None,
                 find_query: None,
-                drawn_images: Vec::new(),
             },
             workspace: WorkspaceData::new(),
             session: SessionState::default(),
@@ -179,7 +261,7 @@ impl App {
     }
 
     pub fn apply_inbox(&mut self, request: &FeedRequest, page: Page<NotificationItem>) -> bool {
-        self.workspace.inbox.apply(request, page, self.now)
+        self.workspace.apply_inbox(request, page, self.now)
     }
 
     pub fn persisted_cache(&self) -> PersistedCache {
@@ -191,8 +273,7 @@ impl App {
 
         let Ui {
             zoom,
-            focus,
-            held,
+            attention,
             reading,
             drawn,
             settling,
@@ -203,20 +284,17 @@ impl App {
             spinner: _,
             overlay,
             find_query,
-            drawn_images,
         } = &mut self.ui;
 
         *zoom = Zoom::Normal;
-        *focus = Focus::List;
-        *held = None;
+        *attention = Attention::List;
         *reading = Reading::default();
         *drawn = Drawn::default();
-        *settling = None;
+        *settling = Settling::Settled;
         *polled_at = self.now;
         *status = None;
         *overlay = Overlay::None;
         *find_query = None;
-        drawn_images.clear();
     }
 
     pub fn maybe_refresh_token(&mut self) -> Commands {
@@ -362,7 +440,31 @@ impl App {
     }
 
     pub fn focus(&self) -> Focus {
-        self.ui.focus
+        match &self.ui.attention {
+            Attention::List => Focus::List,
+            Attention::Reading { face, .. } => Focus::Main(*face),
+        }
+    }
+
+    pub fn way_back(&self) -> Option<WayBack> {
+        if self.ui.find_query.is_some() {
+            Some(WayBack::StopFinding)
+        } else if self.focus() != Focus::List {
+            Some(WayBack::LeaveMain)
+        } else if self.ui.zoom == Zoom::Full {
+            Some(WayBack::Unzoom)
+        } else {
+            self.workspace
+                .panels
+                .is_peeking()
+                .then_some(WayBack::ClosePeek)
+        }
+    }
+
+    pub fn visit<T>(&mut self, change: impl FnOnce(&mut Panels, LeftMain) -> T) -> T {
+        let left = self.leave_main();
+
+        change(&mut self.workspace.panels, left)
     }
 
     pub fn here(&self) -> &Tab {
@@ -381,31 +483,36 @@ impl App {
     }
 
     pub fn facing(&self) -> Face {
-        match self.ui.focus {
+        match self.focus() {
             Focus::List => self.front(),
             Focus::Main(face) => face,
         }
     }
 
     pub fn enter_main(&mut self, face: Face) -> bool {
-        if self.ui.focus == Focus::List {
-            let Some(issue) = self.selected_issue().cloned() else {
-                return false;
-            };
+        let Some(issue) = self.selected_issue().cloned().map(Box::new) else {
+            return false;
+        };
 
-            self.ui.held = Some(issue);
+        self.ui.attention = Attention::Reading { issue, face };
+
+        if face == Face::Conversation {
+            self.reveal_comment();
         }
-
-        self.ui.focus = Focus::Main(face);
-        self.ui.reading.reveal_comment = face == Face::Conversation;
 
         true
     }
 
-    pub fn leave_main(&mut self) {
-        self.ui.focus = Focus::List;
-        self.ui.held = None;
-        self.ui.zoom = Zoom::Normal;
+    pub fn leave_main(&mut self) -> LeftMain {
+        if let Attention::Reading { .. } = std::mem::take(&mut self.ui.attention) {
+            self.ui.zoom = Zoom::Normal;
+        }
+
+        LeftMain(())
+    }
+
+    pub fn shows_both(&self) -> bool {
+        self.ui.zoom == Zoom::Normal && self.ui.drawn.fits == Fits::Both
     }
 
     pub fn selected_row(&self) -> Option<Row<'_>> {
@@ -415,19 +522,15 @@ impl App {
         listing.rows.into_iter().nth(at)
     }
 
-    fn listed_issue(&self) -> Option<&IssueSummary> {
-        match self.selected_row()? {
-            Row::Heading { .. } => None,
-            Row::Issue(row) => Some(row.issue),
-            Row::Notification { item, .. } => item.issue.as_ref(),
+    pub(crate) fn held_issue(&self) -> Option<&IssueSummary> {
+        match &self.ui.attention {
+            Attention::Reading { issue, .. } => Some(issue),
+            Attention::List => None,
         }
     }
 
     pub fn selected_issue(&self) -> Option<&IssueSummary> {
-        match &self.ui.held {
-            Some(held) => Some(held),
-            None => self.listed_issue(),
-        }
+        self.held_issue().or_else(|| self.selected_row()?.issue())
     }
 
     pub fn selected_notification(&self) -> Option<&NotificationItem> {
@@ -435,16 +538,9 @@ impl App {
             return None;
         }
 
-        match &self.ui.held {
-            Some(held) => self.listing().rows.into_iter().find_map(|row| match row {
-                Row::Notification { item, .. }
-                    if item.issue.as_ref().is_some_and(|issue| issue.id == held.id) =>
-                {
-                    Some(item)
-                }
-                _ => None,
-            }),
-            None => match self.selected_row()? {
+        match &self.ui.attention {
+            Attention::Reading { issue: held, .. } => self.workspace.latest_about(&held.id),
+            Attention::List => match self.selected_row()? {
                 Row::Notification { item, .. } => Some(item),
                 _ => None,
             },
@@ -456,7 +552,7 @@ impl App {
     }
 
     pub fn follow_selection(&mut self) {
-        if self.ui.focus == Focus::List {
+        if self.focus() == Focus::List {
             self.anchor();
         }
 
@@ -466,7 +562,11 @@ impl App {
 
         if shown.as_ref() != self.workspace.shown() {
             self.ui.reading = Reading::default();
-            self.ui.settling = shown.is_some().then_some(0);
+            self.ui.drawn.conversation = None;
+            self.ui.settling = match shown {
+                Some(_) => Settling::JustMoved,
+                None => Settling::Settled,
+            };
             self.workspace.show(shown);
         }
     }
@@ -501,28 +601,11 @@ impl App {
     }
 
     fn refresh_held(&mut self) {
-        let Some(held) = &self.ui.held else {
+        let Attention::Reading { issue, .. } = &mut self.ui.attention else {
             return;
         };
 
-        let newest = self
-            .workspace
-            .known_issues()
-            .chain(self.listed_issue())
-            .filter(|issue| issue.id == held.id)
-            .cloned()
-            .chain(
-                self.workspace
-                    .detail()
-                    .value()
-                    .filter(|detail| detail.id == held.id)
-                    .map(IssueSummary::from_detail),
-            )
-            .max_by_key(|issue| issue.updated_at);
-
-        if let Some(newest) = newest.filter(|newest| newest.updated_at >= held.updated_at) {
-            self.ui.held = Some(newest);
-        }
+        **issue = self.workspace.newest((**issue).clone());
     }
 
     pub fn open_detail(&self) -> Option<&IssueDetail> {
@@ -552,7 +635,7 @@ impl App {
             .map(|entry| entry.comment.id.clone())
     }
 
-    pub(crate) fn conversation_position(&self) -> usize {
+    fn conversation_position(&self) -> usize {
         let Some(detail) = self.open_detail() else {
             return 0;
         };
@@ -568,7 +651,7 @@ impl App {
     }
 
     pub fn comment_cursor(&self) -> Option<usize> {
-        if self.ui.focus != Focus::Main(Face::Conversation) {
+        if self.focus() != Focus::Main(Face::Conversation) {
             return None;
         }
 
@@ -577,7 +660,39 @@ impl App {
             .copied()
     }
 
-    pub(crate) fn keep_comment_position(&mut self, position: usize) {
+    pub fn selected_comment(&self) -> Option<&Comment> {
+        self.open_detail()?
+            .threaded_comments()
+            .get(self.comment_cursor()?)
+            .map(|entry| entry.comment)
+    }
+
+    pub fn conversation_top(&self) -> usize {
+        self.ui.drawn.conversation.as_ref().map_or(0, |drawn| {
+            self.ui
+                .reading
+                .conversation
+                .top(drawn, self.conversation_position())
+        })
+    }
+
+    pub(crate) fn comment_spot(&self) -> CommentSpot {
+        CommentSpot {
+            position: self.conversation_position(),
+            near: match self.ui.drawn.conversation {
+                Some(_) => Scroll::At(self.conversation_top()),
+                None => self.ui.reading.conversation.scroll(),
+            },
+        }
+    }
+
+    fn reveal_comment(&mut self) {
+        self.ui.reading.conversation = Viewpoint::Revealing {
+            near: self.comment_spot().near,
+        };
+    }
+
+    pub(crate) fn keep_comment_spot(&mut self, spot: CommentSpot) {
         let Some(chosen) = &self.ui.reading.comment else {
             return;
         };
@@ -587,21 +702,22 @@ impl App {
 
         if !survives {
             let last = self.conversation().len().saturating_sub(1);
-            self.ui.reading.comment = None;
-            self.select_comment(position.min(last));
+            self.ui.reading.comment = self.comment_id_in_order(spot.position.min(last));
+            self.ui.reading.conversation = Viewpoint::Revealing { near: spot.near };
         }
     }
 
     fn select_comment(&mut self, position: usize) {
-        let chosen = self
-            .conversation()
-            .get(position)
-            .and_then(|&threaded| self.comment_id_at(threaded));
-
-        if chosen.is_some() {
-            self.ui.reading.comment = chosen;
-            self.ui.reading.reveal_comment = true;
+        if let Some(chosen) = self.comment_id_in_order(position) {
+            self.reveal_comment();
+            self.ui.reading.comment = Some(chosen);
         }
+    }
+
+    fn comment_id_in_order(&self, position: usize) -> Option<CommentId> {
+        let threaded = *self.conversation().get(position)?;
+
+        self.comment_id_at(threaded)
     }
 
     pub(crate) fn put_cursor(&mut self, source: &Source, place: Place) {
@@ -625,7 +741,7 @@ impl App {
             return;
         };
         let stops: Vec<usize> = (0..listing.rows.len())
-            .filter(|&index| listing.key_at(index).is_some())
+            .filter(|&index| listing.rows.get(index).is_some_and(Row::is_selectable))
             .collect();
         let at = stops.iter().position(|&index| index == from).unwrap_or(0);
         let to = match direction {
@@ -649,13 +765,16 @@ impl App {
                 );
             }
             Face::Conversation => {
-                let max = self.ui.drawn.conversation.scroll_max;
-                let from = self.ui.reading.conversation.min(max);
-
-                self.ui.reading.conversation = match direction {
-                    Direction::Next => (from + step).min(max),
-                    Direction::Prev => from.saturating_sub(step),
+                let Some(drawn) = &self.ui.drawn.conversation else {
+                    return;
                 };
+
+                self.ui.reading.conversation = Viewpoint::Scrolled(scrolled(
+                    Scroll::At(self.conversation_top()),
+                    step,
+                    direction,
+                    drawn.pane.scroll_max,
+                ));
             }
         }
     }
@@ -665,11 +784,12 @@ impl App {
             return self.scroll_face(Face::Conversation, direction, SCROLL_STEP);
         };
         let at = self.conversation_position();
-        let rows = self.ui.drawn.conversation.rows;
-        let top = self.ui.reading.conversation;
+        let rows = self.ui.drawn.pane(Face::Conversation).rows;
+        let top = self.conversation_top();
         let half = (rows / 2).max(1);
+        let drawn = self.ui.drawn.conversation.as_ref();
 
-        if let Some(&(from, to)) = self.ui.drawn.comments.get(at) {
+        if let Some(&(from, to)) = drawn.and_then(|drawn| drawn.comments.get(at)) {
             let below = to.saturating_sub(top + rows);
             let above = top.saturating_sub(from);
 
@@ -688,12 +808,14 @@ impl App {
             Direction::Next if at + 1 < count.get() => self.select_comment(at + 1),
             Direction::Next => {}
             Direction::Prev if at > 0 => self.select_comment(at - 1),
-            Direction::Prev => self.ui.reading.conversation = 0,
+            Direction::Prev => {
+                self.ui.reading.conversation = Viewpoint::Scrolled(Scroll::Top);
+            }
         }
     }
 
     pub fn step_selection(&mut self, direction: Direction) {
-        match self.ui.focus {
+        match self.focus() {
             Focus::List => self.step_rows(direction, 1),
             Focus::Main(Face::Ticket) => self.scroll_face(Face::Ticket, direction, SCROLL_STEP),
             Focus::Main(Face::Conversation) => self.step_comment(direction),
@@ -703,7 +825,7 @@ impl App {
     pub fn scroll_half_page(&mut self, direction: Direction) {
         let half = |rows: usize| (rows / 2).max(1);
 
-        match self.ui.focus {
+        match self.focus() {
             Focus::List => self.step_rows(direction, half(self.ui.drawn.list_rows)),
             Focus::Main(face) => {
                 let rows = self.ui.drawn.pane(face).rows;
@@ -713,7 +835,7 @@ impl App {
     }
 
     pub fn jump_to_edge(&mut self, edge: Edge) {
-        match (self.ui.focus, edge) {
+        match (self.focus(), edge) {
             (Focus::List, _) => {
                 let far = self.listing().rows.len();
                 let direction = match edge {
@@ -727,19 +849,17 @@ impl App {
             (Focus::Main(Face::Ticket), Edge::Bottom) => self.ui.reading.ticket = Scroll::Bottom,
             (Focus::Main(Face::Conversation), Edge::Top) => {
                 self.select_comment(0);
-                self.ui.reading.reveal_comment = false;
-                self.ui.reading.conversation = 0;
+                self.ui.reading.conversation = Viewpoint::Scrolled(Scroll::Top);
             }
             (Focus::Main(Face::Conversation), Edge::Bottom) => {
                 self.select_comment(self.conversation().len().saturating_sub(1));
-                self.ui.reading.reveal_comment = false;
-                self.ui.reading.conversation = self.ui.drawn.conversation.scroll_max;
+                self.ui.reading.conversation = Viewpoint::Scrolled(Scroll::Bottom);
             }
         }
     }
 
     pub fn focused_selection(&self) -> Option<usize> {
-        match self.ui.focus {
+        match self.focus() {
             Focus::List => self
                 .listing()
                 .locate(&self.workspace.panels, &self.here().show),
@@ -755,7 +875,7 @@ impl App {
     }
 
     pub fn reveal_focused(&mut self, index: Option<usize>) {
-        match self.ui.focus {
+        match self.focus() {
             Focus::List => self.select_row(index.unwrap_or(0)),
             Focus::Main(Face::Ticket) => {
                 self.ui.reading.ticket = index.map_or(Scroll::Top, Scroll::At);
@@ -765,7 +885,7 @@ impl App {
     }
 
     pub fn focused_row_texts(&self) -> Vec<String> {
-        match self.ui.focus {
+        match self.focus() {
             Focus::List => self
                 .listing()
                 .rows
@@ -811,6 +931,8 @@ impl App {
     }
 
     pub fn record_recent(&mut self, issue: IssueSummary) {
+        let issue = self.workspace.newest(issue);
+
         let recent = &mut self.workspace.recently_viewed;
         let known = recent.iter().position(|known| known.id == issue.id);
 
@@ -845,6 +967,7 @@ impl App {
                 .any(|existing| existing.id == issue.id);
 
             if !known {
+                let issue = self.workspace.newest(issue);
                 self.workspace.recently_viewed.push(issue);
             }
         }

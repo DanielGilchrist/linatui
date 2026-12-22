@@ -32,7 +32,7 @@ pub enum Listed {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Visits {
+struct Visits {
     latest_first: Vec<Source>,
 }
 
@@ -49,17 +49,13 @@ impl Visits {
         visits
     }
 
-    pub fn visit(&mut self, source: Source) {
+    fn visit(&mut self, source: Source) {
         self.forget(&source);
         self.latest_first.insert(0, source);
     }
 
-    pub(super) fn forget(&mut self, source: &Source) {
+    fn forget(&mut self, source: &Source) {
         self.latest_first.retain(|visited| visited != source);
-    }
-
-    pub fn latest_first(&self) -> impl Iterator<Item = &Source> {
-        self.latest_first.iter()
     }
 }
 
@@ -77,7 +73,7 @@ struct Sighting {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Memory {
-    pub visits: Visits,
+    visits: Visits,
     pub places: HashMap<Source, Place>,
     pub queue: Vec<IssueSummary>,
     pub folded: HashSet<IssueId>,
@@ -182,7 +178,7 @@ impl Memory {
     pub fn to_text(&self) -> Result<String, String> {
         let file = MemoryText {
             version: MEMORY_VERSION,
-            visited: self.visits.latest_first().map(Source::to_string).collect(),
+            visited: self.visited().map(Source::to_string).collect(),
             places: self
                 .places
                 .iter()
@@ -218,6 +214,18 @@ impl Memory {
         merged.refresh_queued(&self.queue);
 
         merged
+    }
+
+    pub fn visited(&self) -> impl Iterator<Item = &Source> {
+        self.visits.latest_first.iter()
+    }
+
+    pub(super) fn visit(&mut self, source: Source) {
+        self.visits.visit(source);
+    }
+
+    pub(super) fn forget_visit(&mut self, source: &Source) {
+        self.visits.forget(source);
     }
 
     pub fn is_queued(&self, id: &IssueId) -> bool {
@@ -313,14 +321,7 @@ impl Memory {
         let mut changed = false;
 
         for queued in &mut self.queue {
-            let newer = issues.iter().find(|issue| {
-                issue.id == queued.id && issue.updated_at >= queued.updated_at && *issue != queued
-            });
-
-            if let Some(newer) = newer {
-                *queued = newer.clone();
-                changed = true;
-            }
+            changed |= queued.catch_up(issues);
         }
 
         changed
@@ -439,7 +440,7 @@ mod tests {
         let read = Memory::parse(text)?;
 
         assert_eq!(read.not_understood, ["colour:red"]);
-        assert!(read.memory.visits.latest_first().eq([&Source::Inbox]));
+        assert!(read.memory.visited().eq([&Source::Inbox]));
         assert_eq!(read.memory.folded, HashSet::from([IssueId::from_raw("i1")]));
 
         Ok(())

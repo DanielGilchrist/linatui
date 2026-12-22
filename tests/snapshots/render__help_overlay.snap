@@ -3,26 +3,26 @@ source: tests/render.rs
 expression: "render_to_string(&mut app, 84, 24)"
 ---
 ╭1 [ Assigned │ My cycle ]───────────╮╭Assigned────────────────────────────────────╮
+│⠋  Loading…                         ││ Assigned                                   │
+│                                    ││                                            │
+│                                    ││                                            │
 ╭Keys──────────────────────────────────────────────────────────────────────────────╮
 │ > █                                                                              │
 │                                                                                  │
 │ On Assigned                           Getting around                             │
-│      v  change grouping, sorting       1 2 3  the panel with that number         │
+│      v  change grouping, sorting         1-9  the panel with that number         │
 │      U  mark all here as seen            tab  next panel on the left             │
 │      r  reload                           [ ]  previous / next tab                │
-│                                        enter  into the main panel                │
-│                                          esc  back to the list                   │
-│                                            m  flip ticket / conversation         │
-│                                          J K  scroll it from the list            │
 │                                            a  next new thing                     │
 │                                           go  open any ticket or view            │
-│                                       ctrl-o  recently viewed                    │
 │                                       Anywhere                                   │
 │                                            z  full screen on / off               │
 │                                            T  set up tabs and panels             │
-│                                            /  find here                          │
 │                                           gs  search every ticket                │
 │                                            w  workspaces                         │
 │                                            !  problems                           │
 │                                            q  quit                               │
 ╰──────────────────────────────────────────────────────────────────────────────────╯
+│⠋  Loading…                         ││                                            │
+╰────────────────────────────────────╯╰────────────────────────────────────────────╯
+ type to search   esc close                                    Test · connecting…

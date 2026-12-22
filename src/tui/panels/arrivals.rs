@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::{listing, Row, RowKey, Source, Tab};
 use crate::api::display_title;
 use crate::api::{IssueSummary, Priority};
@@ -40,11 +42,12 @@ pub fn unseen(workspace: &WorkspaceData, source: &Source) -> usize {
 
 pub fn arrivals(workspace: &WorkspaceData) -> Vec<Arrival> {
     let mut found: Vec<Arrival> = Vec::new();
+    let mut noted: HashSet<RowKey> = HashSet::new();
 
     for tab in workspace.panels.setup().tabs() {
         let name = workspace.title_of(tab);
         let mut note = |row: RowKey, what: String, urgency: u8| {
-            if !found.iter().any(|arrival| arrival.row == row) {
+            if noted.insert(row.clone()) {
                 found.push(Arrival {
                     source: tab.show.clone(),
                     row,

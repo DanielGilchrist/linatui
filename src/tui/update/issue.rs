@@ -5,22 +5,19 @@ use crate::tui::overlay::{Confirm, Overlay};
 use crate::tui::status::Status;
 
 pub(crate) fn clear_recent(app: &mut App) {
-    if !app.workspace.recently_viewed.is_empty() {
-        app.set_overlay(Overlay::Confirm(Confirm {
-            message: "Clear recently viewed?".into(),
-            command: Effect::Store(StoreCommand::ClearRecent),
-        }));
-    }
+    app.set_overlay(Overlay::Confirm(Confirm {
+        message: "Clear recently viewed?".into(),
+        command: Effect::Store(StoreCommand::ClearRecent),
+    }));
 }
 
-pub(crate) fn open_in_browser(app: &mut App) -> Report {
-    match app.action_target() {
-        Some(target) => Effects::one(Effect::Platform(PlatformCommand::OpenUrl(target.url))).into(),
-        None => Report::status(Status::NeedHighlightedIssue),
-    }
+pub(crate) fn open_in_browser(app: &App) -> Effects {
+    app.action_target()
+        .map(|target| Effect::Platform(PlatformCommand::OpenUrl(target.url)))
+        .into()
 }
 
-pub(crate) fn yank_url(app: &mut App) -> Report {
+pub(crate) fn yank_url(app: &App) -> Report {
     match app.action_target() {
         Some(target) => Report::with_status(
             Effects::one(Effect::Platform(PlatformCommand::CopyToClipboard(
@@ -28,10 +25,6 @@ pub(crate) fn yank_url(app: &mut App) -> Report {
             ))),
             Status::CopiedUrl,
         ),
-        None => Report::status(Status::NeedHighlightedIssue),
+        None => Effects::default().into(),
     }
-}
-
-pub(crate) fn require<T>(target: Option<T>, status: Status) -> Result<T, Status> {
-    target.ok_or(status)
 }

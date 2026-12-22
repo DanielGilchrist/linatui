@@ -11,8 +11,10 @@ pub(crate) mod update;
 pub use arrivals::{arrivals, is_new, unseen, Arrival};
 pub use memory::{Listed, Memory, MemoryError, Place, ReadMemory, RowKey};
 pub use open::{Candidate, OpenPicker, Placement};
+pub(crate) use rows::order_of;
 pub use rows::{
-    default_grouping, default_order, listing, Branch, IssueRow, Listing, Progress, Row,
+    default_grouping, default_order, listing, Branch, Finished, IssueRow, Limit, Listing, Progress,
+    Row,
 };
 pub use setup::{Look, Panel, Position, Setup, SetupRefusal, Tab};
 pub use setup_menu::{SetupInput, SetupMenu, SETUP};
@@ -20,6 +22,7 @@ pub use source::{Query, Source, SourceError, ViewHandle};
 
 use std::collections::HashSet;
 
+use super::app::LeftMain;
 use super::focus::Direction;
 use crate::api::{IssueId, IssueSummary, Timestamp};
 
@@ -69,9 +72,19 @@ impl Panels {
         }
     }
 
-    pub fn restore(&mut self, setup: Result<Setup, String>, memory: Memory, now: Timestamp) {
+    pub fn restore(
+        &mut self,
+        setup: Result<Setup, String>,
+        memory: Memory,
+        now: Timestamp,
+        left: LeftMain,
+    ) {
         let readable = setup.is_ok();
-        self.adopt(setup);
+
+        match setup {
+            Ok(setup) => self.adopt(setup, left),
+            Err(complaint) => self.cannot_read(complaint),
+        }
 
         self.memory = memory;
         self.unsaved = Unsaved::Nothing;
@@ -82,19 +95,22 @@ impl Panels {
         }
     }
 
-    pub fn adopt(&mut self, setup: Result<Setup, String>) {
-        match setup {
-            Ok(setup) => {
-                self.unreadable = None;
+    pub fn adopt(&mut self, setup: Setup, _: LeftMain) {
+        self.unreadable = None;
 
-                if setup != self.setup {
-                    self.clear_peek();
-                    self.undo.clear();
-                    self.install(setup);
-                }
-            }
-            Err(complaint) => self.unreadable = Some(complaint),
+        if setup != self.setup {
+            self.clear_peek();
+            self.undo.clear();
+            self.install(setup);
         }
+    }
+
+    pub fn read_again(&mut self) {
+        self.unreadable = None;
+    }
+
+    pub fn cannot_read(&mut self, complaint: String) {
+        self.unreadable = Some(complaint);
     }
 
     fn install(&mut self, setup: Setup) -> Setup {
@@ -112,9 +128,9 @@ impl Panels {
             });
 
         if self.panel_of(&here).is_some() {
-            self.show(&here);
+            self.go_to(&here);
         } else if let Some(panel) = self.panel_of(self.setup.nearest_to(&here, &replaced)) {
-            self.focus(panel);
+            self.go_to_panel(panel);
         }
 
         replaced
@@ -126,10 +142,10 @@ impl Panels {
             return false;
         };
 
-        self.memory_mut().visits.forget(&peek.tab.show);
+        self.memory_mut().forget_visit(&peek.tab.show);
 
         if was_peeking {
-            self.show(&peek.beside);
+            self.go_to(&peek.beside);
         }
 
         true
@@ -209,8 +225,7 @@ impl Panels {
 
     pub fn current(&self) -> usize {
         self.memory
-            .visits
-            .latest_first()
+            .visited()
             .find_map(|source| self.panel_of(source))
             .unwrap_or(0)
     }
@@ -254,8 +269,7 @@ impl Panels {
 
     fn shown_in<'a>(&'a self, panel: usize, kept: &'a Panel) -> (usize, &'a Tab) {
         self.memory
-            .visits
-            .latest_first()
+            .visited()
             .find_map(|source| {
                 self.with_peek(panel, kept)
                     .enumerate()
@@ -300,41 +314,46 @@ impl Panels {
         sources
     }
 
-    pub fn show(&mut self, source: &Source) {
-        self.memory_mut().visits.visit(source.clone());
+    pub fn show(&mut self, source: &Source, _: LeftMain) {
+        self.go_to(source);
     }
 
-    pub fn focus(&mut self, panel: usize) -> bool {
-        let Some(kept) = self.setup.panels().get(panel) else {
-            return false;
-        };
-        let source = self.shown_in(panel, kept).1.show.clone();
-
-        self.show(&source);
-
-        true
+    fn go_to(&mut self, source: &Source) {
+        self.memory_mut().visit(source.clone());
     }
 
-    pub fn cycle_panel(&mut self, direction: Direction) {
+    pub fn focus(&mut self, panel: usize, _: LeftMain) {
+        self.go_to_panel(panel);
+    }
+
+    fn go_to_panel(&mut self, panel: usize) {
+        if let Some(kept) = self.setup.panels().get(panel) {
+            let source = self.shown_in(panel, kept).1.show.clone();
+
+            self.go_to(&source);
+        }
+    }
+
+    pub fn cycle_panel(&mut self, direction: Direction, _: LeftMain) {
         let next = direction.wrap(self.current(), self.setup.panels().len());
 
-        self.focus(next);
+        self.go_to_panel(next);
     }
 
-    pub fn cycle_tab(&mut self, direction: Direction) {
+    pub fn cycle_tab(&mut self, direction: Direction, _: LeftMain) {
         let panel = self.current();
         let tabs = self.tabs(panel);
         let len = std::num::NonZeroUsize::new(tabs.len()).unwrap_or(std::num::NonZeroUsize::MIN);
         let next = direction.wrap(self.active_index(panel), len);
 
         if let Some(source) = tabs.get(next).map(|tab| tab.show.clone()) {
-            self.show(&source);
+            self.go_to(&source);
         }
     }
 
-    pub fn peek(&mut self, source: Source) {
+    pub fn peek(&mut self, source: Source, _: LeftMain) {
         if self.setup.find(&source).is_some() {
-            self.show(&source);
+            self.go_to(&source);
             return;
         }
 
@@ -345,14 +364,14 @@ impl Panels {
             tab: Tab::new(source.clone()),
             beside,
         });
-        self.show(&source);
+        self.go_to(&source);
     }
 
-    pub fn close_peek(&mut self) -> bool {
+    pub fn close_peek(&mut self, _: LeftMain) -> bool {
         self.is_peeking() && self.clear_peek()
     }
 
-    pub fn keep_peek(&mut self) -> Result<bool, SetupRefusal> {
+    pub fn keep_peek(&mut self, _: LeftMain) -> Result<bool, SetupRefusal> {
         let Some(Peek { tab, beside }) = self.peek.clone() else {
             return Ok(false);
         };
@@ -364,25 +383,25 @@ impl Panels {
         let source = tab.show.clone();
 
         self.edit(|setup| setup.add_tab(panel, tab))?;
-        self.show(&source);
+        self.go_to(&source);
 
         Ok(true)
     }
 
-    pub fn add_tab(&mut self, source: Source) -> Result<(), SetupRefusal> {
+    pub fn add_tab(&mut self, source: Source, _: LeftMain) -> Result<(), SetupRefusal> {
         let panel = self.current();
 
         self.edit(|setup| setup.add_tab(panel, Tab::new(source.clone())))?;
         self.clear_peek();
-        self.show(&source);
+        self.go_to(&source);
 
         Ok(())
     }
 
-    pub fn add_panel(&mut self, source: Source) -> Result<(), SetupRefusal> {
+    pub fn add_panel(&mut self, source: Source, _: LeftMain) -> Result<(), SetupRefusal> {
         self.edit(|setup| setup.add_panel(Tab::new(source.clone())))?;
         self.clear_peek();
-        self.show(&source);
+        self.go_to(&source);
 
         Ok(())
     }
@@ -423,7 +442,7 @@ impl Panels {
             .ok_or(SetupRefusal::Temporary)
     }
 
-    pub fn remove_tab(&mut self) -> Result<(), SetupRefusal> {
+    pub fn remove_tab(&mut self, _: LeftMain) -> Result<(), SetupRefusal> {
         let at = self.kept_position()?;
 
         self.replace(self.setup.without(at)?)
@@ -439,7 +458,7 @@ impl Panels {
         })
     }
 
-    pub fn move_tab(&mut self, direction: Direction) -> Result<bool, SetupRefusal> {
+    pub fn move_tab(&mut self, direction: Direction, _: LeftMain) -> Result<bool, SetupRefusal> {
         let at = self.kept_position()?;
         let len = self
             .setup
@@ -455,7 +474,11 @@ impl Panels {
         }
     }
 
-    pub fn move_tab_across(&mut self, direction: Direction) -> Result<bool, SetupRefusal> {
+    pub fn move_tab_across(
+        &mut self,
+        direction: Direction,
+        _: LeftMain,
+    ) -> Result<bool, SetupRefusal> {
         let at = self.kept_position()?;
 
         match beside(at.panel, self.count(), direction) {
@@ -469,7 +492,7 @@ impl Panels {
         }
     }
 
-    pub fn move_panel(&mut self, direction: Direction) -> Result<bool, SetupRefusal> {
+    pub fn move_panel(&mut self, direction: Direction, _: LeftMain) -> Result<bool, SetupRefusal> {
         let at = self.kept_position()?;
 
         match beside(at.panel, self.count(), direction) {
@@ -487,7 +510,7 @@ impl Panels {
         }
     }
 
-    pub fn undo(&mut self) -> Result<bool, SetupRefusal> {
+    pub fn undo(&mut self, _: LeftMain) -> Result<bool, SetupRefusal> {
         self.editable()?;
 
         match self.undo.pop() {
@@ -570,6 +593,11 @@ fn beside(index: usize, len: usize, direction: Direction) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::app::App;
+
+    fn left() -> LeftMain {
+        App::new().leave_main()
+    }
 
     fn source(text: &str) -> Result<Source, SourceError> {
         Source::parse(text)
@@ -583,16 +611,16 @@ mod tests {
     fn a_peek_is_a_tab_until_it_is_closed_and_closing_returns_to_where_you_were(
     ) -> Result<(), SourceError> {
         let mut panels = Panels::default();
-        panels.cycle_tab(Direction::Next);
+        panels.cycle_tab(Direction::Next, left());
         let before = panels.here().clone();
 
-        panels.peek(source("ENG-12")?);
+        panels.peek(source("ENG-12")?, left());
 
         assert!(panels.is_peeking());
         assert_eq!(panels.here().show, source("ENG-12")?);
         assert_eq!(panels.tabs(0).len(), 3);
 
-        assert!(panels.close_peek());
+        assert!(panels.close_peek(left()));
         assert_eq!(*panels.here(), before);
         assert_eq!(panels.setup(), &Setup::default());
 
@@ -603,7 +631,7 @@ mod tests {
     fn peeking_at_something_already_in_a_panel_goes_to_it() -> Result<(), SourceError> {
         let mut panels = Panels::default();
 
-        panels.peek(Source::Inbox);
+        panels.peek(Source::Inbox, left());
 
         assert_eq!(panels.current(), 2);
         assert!(!panels.is_peeking());
@@ -614,12 +642,12 @@ mod tests {
     #[test]
     fn keeping_a_peek_makes_it_part_of_the_setup() -> Result<(), SourceError> {
         let mut panels = Panels::default();
-        panels.peek(source("ENG-12")?);
+        panels.peek(source("ENG-12")?, left());
 
-        assert_eq!(panels.keep_peek(), Ok(true));
+        assert_eq!(panels.keep_peek(left()), Ok(true));
         assert!(!panels.is_peeking());
         assert_eq!(panels.here().show, source("ENG-12")?);
-        assert_eq!(panels.undo(), Ok(true));
+        assert_eq!(panels.undo(left()), Ok(true));
         assert_eq!(panels.setup(), &Setup::default());
 
         Ok(())
@@ -630,11 +658,11 @@ mod tests {
         let mut panels = Panels::default();
         let moving = panels.here().show.clone();
 
-        assert_eq!(panels.move_tab_across(Direction::Next), Ok(true));
+        assert_eq!(panels.move_tab_across(Direction::Next, left()), Ok(true));
         assert_eq!(panels.current(), 1);
         assert_eq!(panels.here().show, moving);
 
-        assert_eq!(panels.move_panel(Direction::Next), Ok(true));
+        assert_eq!(panels.move_panel(Direction::Next, left()), Ok(true));
         assert_eq!(panels.current(), 2);
         assert_eq!(panels.here().show, moving);
     }
@@ -642,10 +670,10 @@ mod tests {
     #[test]
     fn an_unreadable_file_is_never_written_over() {
         let mut panels = Panels::default();
-        panels.adopt(Err("line 3 is wrong".into()));
+        panels.cannot_read("line 3 is wrong".into());
 
         assert_eq!(
-            panels.add_tab(Source::Recent),
+            panels.add_tab(Source::Recent, left()),
             Err(SetupRefusal::Unreadable("line 3 is wrong".into()))
         );
         assert_eq!(panels.setup(), &Setup::default());
@@ -655,7 +683,7 @@ mod tests {
     fn the_only_tab_cannot_be_removed() -> Result<(), String> {
         let mut panels = panels("[[panel]]\ntab = [{ show = \"inbox\" }]\n")?;
 
-        assert_eq!(panels.remove_tab(), Err(SetupRefusal::OnlyTab));
+        assert_eq!(panels.remove_tab(left()), Err(SetupRefusal::OnlyTab));
 
         Ok(())
     }
@@ -663,17 +691,17 @@ mod tests {
     #[test]
     fn a_refused_edit_keeps_the_temporary_tab() -> Result<(), SourceError> {
         let mut panels = Panels::default();
-        panels.adopt(Err("bad".into()));
-        panels.peek(source("ENG-1")?);
+        panels.cannot_read("bad".into());
+        panels.peek(source("ENG-1")?, left());
 
-        assert!(panels.add_tab(Source::Recent).is_err());
-        assert!(panels.add_panel(Source::Recent).is_err());
+        assert!(panels.add_tab(Source::Recent, left()).is_err());
+        assert!(panels.add_panel(Source::Recent, left()).is_err());
         assert!(panels.is_peeking());
 
-        panels.focus(1);
+        panels.focus(1, left());
 
-        assert!(panels.move_tab_across(Direction::Next).is_err());
-        assert!(panels.move_panel(Direction::Next).is_err());
+        assert!(panels.move_tab_across(Direction::Next, left()).is_err());
+        assert!(panels.move_panel(Direction::Next, left()).is_err());
         assert!(panels.is_temporary(&source("ENG-1")?));
 
         Ok(())
@@ -682,22 +710,25 @@ mod tests {
     #[test]
     fn undo_is_refused_while_the_file_cannot_be_read() {
         let mut panels = Panels::default();
-        assert_eq!(panels.add_tab(Source::Recent), Ok(()));
-        panels.adopt(Err("bad".into()));
+        assert_eq!(panels.add_tab(Source::Recent, left()), Ok(()));
+        panels.cannot_read("bad".into());
 
-        assert_eq!(panels.undo(), Err(SetupRefusal::Unreadable("bad".into())));
+        assert_eq!(
+            panels.undo(left()),
+            Err(SetupRefusal::Unreadable("bad".into()))
+        );
     }
 
     #[test]
     fn reloading_an_unchanged_file_keeps_undo_and_the_temporary_tab() -> Result<(), SourceError> {
         let mut panels = Panels::default();
-        assert_eq!(panels.add_tab(Source::Recent), Ok(()));
-        panels.peek(source("ENG-1")?);
+        assert_eq!(panels.add_tab(Source::Recent, left()), Ok(()));
+        panels.peek(source("ENG-1")?, left());
 
-        panels.adopt(Ok(panels.setup().clone()));
+        panels.adopt(panels.setup().clone(), left());
 
         assert!(panels.is_peeking());
-        assert_eq!(panels.undo(), Ok(true));
+        assert_eq!(panels.undo(left()), Ok(true));
         assert_eq!(panels.setup(), &Setup::default());
 
         Ok(())
@@ -706,20 +737,20 @@ mod tests {
     #[test]
     fn closing_a_second_temporary_tab_returns_to_where_it_was_opened() -> Result<(), SourceError> {
         let mut panels = Panels::default();
-        panels.peek(source("ENG-1")?);
-        panels.focus(0);
-        panels.cycle_tab(Direction::Prev);
+        panels.peek(source("ENG-1")?, left());
+        panels.focus(0, left());
+        panels.cycle_tab(Direction::Prev, left());
         let before = panels.here().clone();
-        panels.peek(source("ENG-2")?);
+        panels.peek(source("ENG-2")?, left());
 
-        assert!(panels.close_peek());
+        assert!(panels.close_peek(left()));
         assert_eq!(*panels.here(), before);
 
-        panels.peek(source("ENG-1")?);
-        panels.focus(2);
-        panels.peek(source("ENG-2")?);
+        panels.peek(source("ENG-1")?, left());
+        panels.focus(2, left());
+        panels.peek(source("ENG-2")?, left());
 
-        assert!(panels.close_peek());
+        assert!(panels.close_peek(left()));
         assert_eq!(panels.here().show, Source::Inbox);
 
         Ok(())
@@ -731,11 +762,11 @@ mod tests {
             "[[panel]]\ntab = [{ show = \"inbox\" }]\n[[panel]]\ntab = [{ show = \"queue\" }]\n[[panel]]\ntab = [{ show = \"recent\" }]\n",
         )?;
         let temporary = source("ENG-1").map_err(|error| error.to_string())?;
-        panels.focus(1);
-        panels.peek(temporary.clone());
-        panels.focus(0);
+        panels.focus(1, left());
+        panels.peek(temporary.clone(), left());
+        panels.focus(0, left());
 
-        assert_eq!(panels.remove_tab(), Ok(()));
+        assert_eq!(panels.remove_tab(left()), Ok(()));
 
         let shows: Vec<&Source> = panels.tabs(0).iter().map(|tab| &tab.show).collect();
         assert_eq!(shows, [&Source::Queue, &temporary]);
@@ -748,10 +779,10 @@ mod tests {
     ) -> Result<(), SourceError> {
         let mut panels = Panels::default();
         let opened_from = panels.here().show.clone();
-        panels.peek(source("ENG-1")?);
-        panels.show(&opened_from);
+        panels.peek(source("ENG-1")?, left());
+        panels.show(&opened_from, left());
 
-        assert_eq!(panels.remove_tab(), Ok(()));
+        assert_eq!(panels.remove_tab(left()), Ok(()));
         assert_eq!(panels.tabs(0).len(), 2);
         assert!(panels.is_temporary(&source("ENG-1")?));
 
@@ -764,12 +795,12 @@ mod tests {
             "[[panel]]\ntab = [{ show = \"inbox\" }]\n[[panel]]\ntab = [{ show = \"queue\" }]\n",
         )?;
         let temporary = source("ENG-1").map_err(|error| error.to_string())?;
-        panels.peek(temporary.clone());
-        panels.show(&Source::Inbox);
+        panels.peek(temporary.clone(), left());
+        panels.show(&Source::Inbox, left());
 
-        assert_eq!(panels.remove_tab(), Ok(()));
+        assert_eq!(panels.remove_tab(left()), Ok(()));
         assert_eq!(panels.here().show, temporary);
-        assert!(panels.close_peek());
+        assert!(panels.close_peek(left()));
         assert_eq!(panels.here().show, Source::Queue);
 
         Ok(())
@@ -780,8 +811,8 @@ mod tests {
         let mut panels = Panels::default();
         let here = panels.here().show.clone();
 
-        assert_eq!(panels.move_panel(Direction::Next), Ok(true));
-        assert_eq!(panels.undo(), Ok(true));
+        assert_eq!(panels.move_panel(Direction::Next, left()), Ok(true));
+        assert_eq!(panels.undo(left()), Ok(true));
         assert_eq!(panels.here().show, here);
     }
 
@@ -790,10 +821,10 @@ mod tests {
         let mut panels = panels(
             "[[panel]]\ntab = [{ show = \"inbox\" }, { show = \"recent\" }]\n[[panel]]\ntab = [{ show = \"queue\" }]\n",
         )?;
-        panels.show(&Source::Recent);
+        panels.show(&Source::Recent, left());
 
-        assert_eq!(panels.move_tab_across(Direction::Next), Ok(true));
-        assert_eq!(panels.undo(), Ok(true));
+        assert_eq!(panels.move_tab_across(Direction::Next, left()), Ok(true));
+        assert_eq!(panels.undo(left()), Ok(true));
         assert_eq!(panels.here().show, Source::Recent);
 
         Ok(())
@@ -804,12 +835,13 @@ mod tests {
         let mut panels = panels(
             "[[panel]]\ntab = [{ show = \"inbox\" }]\n[[panel]]\ntab = [{ show = \"queue\" }]\n",
         )?;
-        panels.show(&Source::Inbox);
-        panels.show(&Source::Queue);
+        panels.show(&Source::Inbox, left());
+        panels.show(&Source::Queue, left());
 
-        panels.adopt(Setup::parse(
-            "[[panel]]\ntab = [{ show = \"inbox\" }, { show = \"queue\" }]\n",
-        ));
+        panels.adopt(
+            Setup::parse("[[panel]]\ntab = [{ show = \"inbox\" }, { show = \"queue\" }]\n")?,
+            left(),
+        );
 
         assert_eq!(panels.here().show, Source::Queue);
         assert_eq!(panels.active_index(0), 1);
@@ -820,14 +852,19 @@ mod tests {
     #[test]
     fn a_restored_memory_opens_on_the_tab_it_was_left_on() -> Result<(), String> {
         let setup = "[[panel]]\ntab = [{ show = \"inbox\" }]\n[[panel]]\ntab = [{ show = \"team:eng\" }, { show = \"recent\" }]\n";
-        let mut left = panels(setup)?;
-        left.show(&Source::Recent);
-        left.show(&Source::Inbox);
-        let text = left.memory().to_text()?;
+        let mut before = panels(setup)?;
+        before.show(&Source::Recent, left());
+        before.show(&Source::Inbox, left());
+        let text = before.memory().to_text()?;
         let read = Memory::parse(&text).map_err(|error| error.to_string())?;
 
         let mut panels = Panels::default();
-        panels.restore(Setup::parse(setup), read.memory, Timestamp::from_epoch(0));
+        panels.restore(
+            Setup::parse(setup),
+            read.memory,
+            Timestamp::from_epoch(0),
+            left(),
+        );
 
         assert_eq!(panels.here().show, Source::Inbox);
         assert_eq!(panels.active_index(1), 1);
@@ -847,7 +884,7 @@ mod tests {
         memory.places.insert(mine.clone(), place.clone());
 
         let mut panels = Panels::default();
-        panels.restore(Err("bad".into()), memory, Timestamp::from_epoch(0));
+        panels.restore(Err("bad".into()), memory, Timestamp::from_epoch(0), left());
 
         assert_eq!(panels.memory().places.get(&mine), Some(&place));
 
@@ -859,11 +896,11 @@ mod tests {
         let mut panels = Panels::default();
         let now = Timestamp::from_epoch(1_000);
         let later = Timestamp::from_epoch(1_000 + RETRY_AFTER);
-        panels.focus(1);
+        panels.focus(1, left());
         assert!(panels.memory_is_due(now));
 
         panels.memory_not_saved(now);
-        panels.focus(2);
+        panels.focus(2, left());
 
         assert!(!panels.memory_is_due(now));
         assert!(panels.unsaved_memory().is_some());
@@ -887,10 +924,10 @@ mod tests {
             let mut panels = panels(setup)?;
 
             for text in visited {
-                panels.show(&source(text).map_err(|error| error.to_string())?);
+                panels.show(&source(text).map_err(|error| error.to_string())?, left());
             }
 
-            assert_eq!(panels.remove_tab(), Ok(()));
+            assert_eq!(panels.remove_tab(left()), Ok(()));
             assert_eq!(panels.here().show.to_string(), focused, "after {visited:?}");
         }
 

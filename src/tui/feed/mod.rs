@@ -1,5 +1,7 @@
+mod marks;
 mod update;
 
+pub use marks::Marks;
 pub(crate) use update::{
     access_all, access_here, access_source, access_visible, commit_custom_views, commit_feed,
     commit_inbox, commit_teams, load_more_here, poll, reload,

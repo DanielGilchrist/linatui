@@ -1,5 +1,6 @@
 use std::fmt;
 
+use super::focus::Direction;
 use crate::api::SortBy;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +37,9 @@ pub enum Status {
     Queued(String),
     Unqueued(String),
     QueueSorted(SortBy),
+    AtQueueEdge(Direction),
+    AtGroupEdge(Direction),
+    MainHidden,
     GroupedBy(&'static str),
     SortedBy(SortBy),
     ConnectingWorkspace,
@@ -94,6 +98,11 @@ impl fmt::Display for Status {
                     sort.label()
                 )
             }
+            Status::AtQueueEdge(Direction::Prev) => "Already first",
+            Status::AtQueueEdge(Direction::Next) => "Already last",
+            Status::AtGroupEdge(Direction::Prev) => "Already first in its group",
+            Status::AtGroupEdge(Direction::Next) => "Already last in its group",
+            Status::MainHidden => "The ticket isn't on screen, enter opens it",
             Status::GroupedBy(label) => return write!(f, "Grouped by {label}"),
             Status::SortedBy(sort) => match sort {
                 SortBy::Manual => "Shown as listed",

@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 pub struct Binding<A: 'static> {
     pub action: A,
@@ -18,12 +18,16 @@ impl<A: Copy + PartialEq> Keymap<A> {
             .map(|binding| binding.action)
     }
 
-    fn hint(&self, action: A) -> Option<String> {
+    pub fn first_key(&self, action: A) -> Option<KeyCode> {
         self.bindings
             .iter()
             .find(|binding| binding.action == action)
             .and_then(|binding| binding.keys.first())
-            .map(|key| key_symbol(*key))
+            .copied()
+    }
+
+    fn hint(&self, action: A) -> Option<String> {
+        self.first_key(action).map(key_symbol)
     }
 
     fn every_key(&self, action: A) -> Option<String> {
@@ -128,5 +132,15 @@ pub fn key_symbol(code: KeyCode) -> String {
         KeyCode::Down => "↓".into(),
         KeyCode::Backspace => "bksp".into(),
         other => format!("{other:?}"),
+    }
+}
+
+pub fn key_name(key: KeyEvent) -> String {
+    let symbol = key_symbol(key.code);
+
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        format!("ctrl-{symbol}")
+    } else {
+        symbol
     }
 }

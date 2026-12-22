@@ -29,7 +29,7 @@ impl OverlayView for OpenPicker {
         "↑↓ move   enter open   esc cancel".into()
     }
 
-    fn draw(&mut self, _: &OverlayData, frame: &mut Frame) -> Option<DrawnImage> {
+    fn draw(&mut self, data: &OverlayData, frame: &mut Frame) -> Option<DrawnImage> {
         let area = frame.area();
         let area = clear(
             frame,
@@ -54,24 +54,25 @@ impl OverlayView for OpenPicker {
         ])
         .areas(inner);
 
-        frame.render_widget(query_line(&self.query), query);
+        frame.render_widget(query_line(self.query()), query);
 
-        if let Some(text) = &self.note {
-            frame.render_widget(Line::styled(text.clone(), theme::dim()), note);
+        if let Some(text) = self.note() {
+            frame.render_widget(Line::styled(text, theme::dim()), note);
         }
 
-        if self.found.is_empty() {
+        let found = self.found(data.workspace);
+
+        if found.is_empty() {
             frame.render_widget(Line::styled("No match", theme::dim()), list);
             return None;
         }
 
         let width = usize::from(inner.width);
         let kind_width = KIND.min(width / 3);
-        let items: Vec<ListItem> = self
-            .found
+        let items: Vec<ListItem> = found
             .iter()
             .map(|candidate| {
-                let kind = fit(&candidate.kind, kind_width);
+                let kind = fit(candidate.kind, kind_width);
 
                 ListItem::new(Line::from(vec![
                     Span::raw(column(&candidate.name, width - kind_width)),
@@ -83,7 +84,7 @@ impl OverlayView for OpenPicker {
         frame.render_stateful_widget(
             List::new(items).highlight_style(theme::selected()),
             list,
-            &mut ListState::default().with_selected(Some(self.at)),
+            &mut ListState::default().with_selected(Some(self.position(&found))),
         );
 
         None

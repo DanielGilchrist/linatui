@@ -18,14 +18,15 @@ use ratatui::{
 };
 
 use super::accounts::{Active, SessionState};
-use super::app::{App, Zoom};
+use super::action::{Action, Entry, Guide};
+use super::app::App;
 use super::focus::{Face, Focus};
 use super::overlay::Overlay;
-use super::panels::{arrivals, Source};
+use super::panels::Source;
 use super::problems::{Problems, Remedy};
+use super::search;
 use super::spinner::Spinner;
-use super::workspace::ImageStore;
-use super::{action, search};
+use super::workspace::WorkspaceData;
 use crate::api::Timestamp;
 
 const NARROW: u16 = 84;
@@ -37,13 +38,37 @@ pub struct Pane {
     pub scroll_max: usize,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Fits {
+    #[default]
+    Both,
+    One,
+}
+
+impl Fits {
+    fn within(body: Rect) -> Self {
+        if body.width < NARROW && body.height < SHORT {
+            Fits::One
+        } else {
+            Fits::Both
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Drawn {
+    pub fits: Fits,
     pub list_rows: usize,
     pub offsets: HashMap<Source, usize>,
     pub ticket: Pane,
     pub ticket_text: Vec<String>,
-    pub conversation: Pane,
+    pub conversation: Option<DrawnConversation>,
+    pub images: Vec<DrawnImage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrawnConversation {
+    pub pane: Pane,
     pub comments: Vec<(usize, usize)>,
 }
 
@@ -51,7 +76,10 @@ impl Drawn {
     pub fn pane(&self, face: Face) -> Pane {
         match face {
             Face::Ticket => self.ticket,
-            Face::Conversation => self.conversation,
+            Face::Conversation => self
+                .conversation
+                .as_ref()
+                .map_or_else(Pane::default, |drawn| drawn.pane),
         }
     }
 }
@@ -63,16 +91,14 @@ enum Arrangement {
 }
 
 fn arrange(app: &App, body: Rect) -> Arrangement {
-    let narrow = body.width < NARROW;
-
-    if app.ui.zoom == Zoom::Full || (narrow && body.height < SHORT) {
+    if !app.shows_both() {
         return match app.focus() {
             Focus::List => Arrangement::ListOnly(body),
             Focus::Main(_) => Arrangement::MainOnly(body),
         };
     }
 
-    let [list, main] = if narrow {
+    let [list, main] = if body.width < NARROW {
         Layout::vertical([Constraint::Percentage(45), Constraint::Min(1)]).areas(body)
     } else {
         Layout::horizontal([
@@ -88,6 +114,9 @@ fn arrange(app: &App, body: Rect) -> Arrangement {
 pub fn render(app: &mut App, frame: &mut Frame) {
     let [body, footer] =
         Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(frame.area());
+
+    app.ui.drawn.conversation = None;
+    app.ui.drawn.fits = Fits::within(body);
 
     match arrange(app, body) {
         Arrangement::ListOnly(list) => surfaces::panels::render(app, frame, list),
@@ -105,11 +134,11 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     let drawn = render_overlay(&mut overlay, &OverlayData::new(app, in_flight), frame);
 
     app.set_overlay(overlay);
-    app.ui.drawn_images.extend(drawn);
+    app.ui.drawn.images.extend(drawn);
 }
 
 pub(crate) struct OverlayData<'a> {
-    pub(crate) images: &'a ImageStore,
+    pub(crate) workspace: &'a WorkspaceData,
     pub(crate) problems: &'a Problems,
     pub(crate) session: &'a SessionState,
     pub(crate) now: Timestamp,
@@ -120,7 +149,7 @@ pub(crate) struct OverlayData<'a> {
 impl<'a> OverlayData<'a> {
     fn new(app: &'a App, in_flight: bool) -> Self {
         Self {
-            images: app.workspace.images(),
+            workspace: &app.workspace,
             problems: &app.ui.problems,
             session: &app.session,
             now: app.now,
@@ -194,7 +223,9 @@ fn render_footer(app: &App, frame: &mut Frame, area: Rect) {
 fn footer_state(app: &App) -> surfaces::footer::Footer {
     use surfaces::footer::{Footer, FooterLeft, FooterRight};
 
-    if let Some(find) = search::find_bar(app) {
+    let guide = Guide::new(app);
+
+    if let Some(find) = search::find_bar(app, &guide) {
         return Footer::Find(find);
     }
 
@@ -215,15 +246,27 @@ fn footer_state(app: &App) -> surfaces::footer::Footer {
 
     let left = match (app.session.active(), error) {
         (Active::None, _) => FooterLeft::Status {
-            text: "Not connected  ·  press w to add a workspace".to_string(),
+            text: match Action::Workspaces.keys(app.focus()) {
+                Some(keys) => format!("Not connected  ·  press {keys} to add a workspace"),
+                None => "Not connected".to_string(),
+            },
         },
         (Active::Unauthenticated { .. }, _) => FooterLeft::Error {
             text: rejection_text(app),
-            hint: "w workspaces  ! details".to_string(),
+            hint: [
+                guide.entry(Action::Workspaces, "workspaces"),
+                guide.entry(Action::Problems, "details"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         },
         (_, Some(text)) => FooterLeft::Error {
             text,
-            hint: "! details".to_string(),
+            hint: guide
+                .entry(Action::Problems, "details")
+                .into_iter()
+                .collect(),
         },
         (Active::Refreshing { .. }, None) => FooterLeft::Status {
             text: "Refreshing your session…".to_string(),
@@ -232,7 +275,7 @@ fn footer_state(app: &App) -> surfaces::footer::Footer {
             Some(status) => FooterLeft::Status {
                 text: status.to_string(),
             },
-            None => footer_hint(app),
+            None => footer_hint(app, &guide),
         },
     };
 
@@ -240,12 +283,14 @@ fn footer_state(app: &App) -> surfaces::footer::Footer {
 
     Footer::Normal {
         left,
-        right: FooterRight {
-            arrival: arrival_elsewhere(app).filter(|_| browsing),
+        right: Box::new(FooterRight {
+            arrival: arrival_elsewhere(app, &guide)
+                .filter(|_| browsing)
+                .zip(guide.entry(Action::GoToNew, "go")),
             problems: app.ui.problems.unread(),
             workspace,
-            offers_help: browsing,
-        },
+            help: guide.entry(Action::Help, "all keys").filter(|_| browsing),
+        }),
     }
 }
 
@@ -266,16 +311,17 @@ fn rejection_text(app: &App) -> String {
     }
 }
 
-fn arrival_elsewhere(app: &App) -> Option<String> {
+fn arrival_elsewhere(app: &App, guide: &Guide) -> Option<String> {
     let here = &app.here().show;
 
-    arrivals(&app.workspace)
-        .into_iter()
+    guide
+        .arrivals()
+        .iter()
         .find(|arrival| arrival.source != Source::Inbox && arrival.source != *here)
-        .map(|arrival| arrival.text)
+        .map(|arrival| arrival.text.clone())
 }
 
-fn footer_hint(app: &App) -> surfaces::footer::FooterLeft {
+fn footer_hint(app: &App, guide: &Guide) -> surfaces::footer::FooterLeft {
     use surfaces::footer::FooterLeft;
 
     match overlay_view(app.overlay()) {
@@ -283,10 +329,11 @@ fn footer_hint(app: &App) -> surfaces::footer::FooterLeft {
             text: view.hints(&OverlayData::new(app, app.overlay_in_flight())),
         },
         None => FooterLeft::Keys(
-            action::here(app)
+            guide
+                .here()
                 .entries
                 .into_iter()
-                .filter(|entry| entry.in_footer)
+                .filter(Entry::in_footer)
                 .collect(),
         ),
     }

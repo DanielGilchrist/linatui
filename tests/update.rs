@@ -1744,7 +1744,8 @@ fn ctrl_d_still_pages_in_comments_mode() -> TestResult {
 
     assert!(app.confirm().is_none());
     assert!(command.is_none());
-    assert!(app.ui.reading.conversation > 0);
+    render_to_string(&mut app, 60, 8);
+    assert!(app.conversation_top() > 0);
 
     Ok(())
 }
@@ -1774,6 +1775,214 @@ fn comment_deleted_stays_in_comments_and_refetches() -> TestResult {
             )
         }
     }
+
+    Ok(())
+}
+
+fn talkative_app() -> TestResult<App> {
+    let mut app = detail_app();
+    app.workspace.set_detail(talkative_detail(12), app.now);
+
+    Ok(app)
+}
+
+fn talkative_detail(count: usize) -> linear_tui::api::IssueDetail {
+    let mut detail = sample_detail("i1", "DAN2-7");
+    detail.comments = (1..=count)
+        .map(|n| linear_tui::api::Comment {
+            created_at: Timestamp::from_epoch(i64::try_from(n).unwrap_or_default() * 60),
+            ..comment(&format!("c{n}"), None, &format!("remark {n} ends"))
+        })
+        .collect();
+
+    detail
+}
+
+#[test]
+fn a_comment_posted_while_only_the_ticket_shows_is_revealed_with_the_conversation() -> TestResult {
+    let mut app = talkative_app()?;
+    handle_key(&mut app, press(KeyCode::Char('m')))?;
+    handle_key(&mut app, press(KeyCode::Char('G')))?;
+    let bottom = render_to_string(&mut app, 100, 14);
+    assert!(bottom.contains("remark 1 ends"), "{bottom}");
+    handle_key(&mut app, press(KeyCode::Esc))?;
+    render_to_string(&mut app, 100, 14);
+
+    apply(
+        &mut app,
+        Message::DetailLoaded {
+            detail: Box::new(talkative_detail(13)),
+            reveal: Reveal::NewestComment,
+        },
+    )?;
+    render_to_string(&mut app, 100, 14);
+    assert!(app.ui.drawn.conversation.is_none());
+
+    handle_key(&mut app, press(KeyCode::Char('m')))?;
+    let shown = render_to_string(&mut app, 100, 14);
+
+    assert!(shown.contains("█ remark 13 ends"), "{shown}");
+    assert_eq!(app.comment_cursor(), Some(12));
+
+    Ok(())
+}
+
+#[test]
+fn a_revealed_comment_stays_in_view_through_a_resize() -> TestResult {
+    let mut app = talkative_app()?;
+    handle_key(&mut app, press(KeyCode::Char('m')))?;
+    app.reveal_focused(Some(7));
+
+    for (width, height) in [(100, 40), (100, 12), (60, 10), (160, 14), (100, 12)] {
+        let shown = render_to_string(&mut app, width, height);
+        assert!(
+            shown.contains("█ remark 5 ends"),
+            "{width}x{height}\n{shown}"
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn rendering_does_not_move_what_is_being_read() -> TestResult {
+    let mut app = talkative_app()?;
+    handle_key(&mut app, press(KeyCode::Char('m')))?;
+    app.reveal_focused(Some(7));
+    let reading = app.ui.reading.clone();
+
+    let first = render_to_string(&mut app, 100, 12);
+    let second = render_to_string(&mut app, 100, 12);
+
+    assert_eq!(app.ui.reading, reading);
+    assert_eq!(first, second);
+
+    Ok(())
+}
+
+#[test]
+fn stepping_back_to_a_comment_in_view_does_not_scroll() -> TestResult {
+    let mut app = talkative_app()?;
+    handle_key(&mut app, press(KeyCode::Char('m')))?;
+    app.reveal_focused(Some(7));
+    render_to_string(&mut app, 100, 14);
+    let top = app.conversation_top();
+    assert!(top > 0);
+
+    handle_key(&mut app, press(KeyCode::Char('k')))?;
+    render_to_string(&mut app, 100, 14);
+
+    assert_eq!(app.comment_cursor(), Some(5));
+    assert_eq!(app.conversation_top(), top);
+
+    Ok(())
+}
+
+#[test]
+fn the_conversation_keeps_its_place_while_the_ticket_is_shown() -> TestResult {
+    let mut app = talkative_app()?;
+    handle_key(&mut app, press(KeyCode::Char('m')))?;
+    app.reveal_focused(Some(7));
+    let before = render_to_string(&mut app, 80, 14);
+
+    handle_key(&mut app, press(KeyCode::Char('m')))?;
+    render_to_string(&mut app, 80, 14);
+    handle_key(&mut app, press(KeyCode::Char('m')))?;
+
+    assert_eq!(render_to_string(&mut app, 80, 14), before);
+
+    Ok(())
+}
+
+#[test]
+fn deleting_the_selected_comment_off_screen_brings_the_next_one_into_view() -> TestResult {
+    let mut app = talkative_app()?;
+    handle_key(&mut app, press(KeyCode::Char('m')))?;
+    app.reveal_focused(Some(2));
+    render_to_string(&mut app, 100, 14);
+    app.scroll_face(Face::Conversation, Direction::Next, 25);
+    let away = render_to_string(&mut app, 100, 14);
+    assert!(!away.contains("remark 10 ends"), "{away}");
+
+    let mut detail = talkative_detail(12);
+    detail
+        .comments
+        .retain(|comment| comment.id.as_str() != "c10");
+    apply(
+        &mut app,
+        Message::DetailLoaded {
+            detail: Box::new(detail),
+            reveal: Reveal::Keep,
+        },
+    )?;
+    let shown = render_to_string(&mut app, 100, 14);
+
+    assert!(shown.contains("█ remark 9 ends"), "{shown}");
+
+    Ok(())
+}
+
+fn with_a_long_comment(id: &str, identifier: &str) -> linear_tui::api::IssueDetail {
+    let mut detail = sample_detail(id, identifier);
+    detail.comments = vec![
+        comment("c1", None, &"a long line\n\n".repeat(30)),
+        comment("c2", None, "short"),
+    ];
+
+    detail
+}
+
+#[test]
+fn a_reload_forgets_how_tall_the_comments_were_drawn() -> TestResult {
+    let mut app = detail_app();
+    app.workspace
+        .set_detail(with_a_long_comment("i1", "DAN2-7"), app.now);
+    handle_key(&mut app, press(KeyCode::Char('m')))?;
+    app.reveal_focused(Some(0));
+    render_to_string(&mut app, 100, 14);
+    let before = app.comment_cursor();
+
+    let mut detail = with_a_long_comment("i1", "DAN2-7");
+    for comment in &mut detail.comments {
+        comment.body = "short".into();
+    }
+    apply(
+        &mut app,
+        Message::DetailLoaded {
+            detail: Box::new(detail),
+            reveal: Reveal::Keep,
+        },
+    )?;
+    handle_key(&mut app, press(KeyCode::Char('j')))?;
+
+    assert_ne!(app.comment_cursor(), before, "j steps rather than scrolls");
+
+    Ok(())
+}
+
+#[test]
+fn another_ticket_forgets_how_tall_the_comments_were_drawn() -> TestResult {
+    let mut app = list_app_with_issues();
+    app.follow_selection();
+    let first = app.workspace.shown().cloned().ok_or("a ticket")?;
+    app.workspace
+        .set_detail(with_a_long_comment(first.as_str(), "DAN2-7"), app.now);
+    handle_key(&mut app, press(KeyCode::Char('m')))?;
+    render_to_string(&mut app, 100, 14);
+    handle_key(&mut app, press(KeyCode::Esc))?;
+    app.step_selection(Direction::Next);
+    app.follow_selection();
+    let second = app.workspace.shown().cloned().ok_or("a ticket")?;
+    assert_ne!(second, first);
+
+    let mut detail = sample_detail(second.as_str(), "DAN2-8");
+    detail.comments = vec![comment("d1", None, "one"), comment("d2", None, "two")];
+    app.workspace.set_detail(detail, app.now);
+    app.enter_main(Face::Conversation);
+    let before = app.comment_cursor();
+    handle_key(&mut app, press(KeyCode::Char('j')))?;
+
+    assert_ne!(app.comment_cursor(), before, "j steps rather than scrolls");
 
     Ok(())
 }
@@ -3529,9 +3738,8 @@ fn saved_view_app() -> TestResult<App> {
             saved_view("v2", "Menu ideas"),
         ]),
     );
-    app.workspace
-        .panels
-        .peek(Source::parse("view/v1slug").map_err(|error| format!("{error:?}"))?);
+    let source = Source::parse("view/v1slug").map_err(|error| format!("{error:?}"))?;
+    app.visit(|panels, left| panels.peek(source, left));
     app.follow_selection();
 
     Ok(app)
@@ -3639,9 +3847,8 @@ fn a_feed_cut_short_on_disk_is_loaded_again_at_startup() -> TestResult {
     for source in ["view/v1slug", "ENG-1"] {
         let open = || -> TestResult<App> {
             let mut app = saved_view_app()?;
-            app.workspace
-                .panels
-                .peek(Source::parse(source).map_err(|error| format!("{error:?}"))?);
+            let source = Source::parse(source).map_err(|error| format!("{error:?}"))?;
+            app.visit(|panels, left| panels.peek(source, left));
             app.follow_selection();
             Ok(app)
         };
@@ -3679,9 +3886,8 @@ fn a_feed_cut_short_on_disk_is_loaded_again_at_startup() -> TestResult {
 #[test]
 fn a_negated_state_term_still_hides_finished_tickets() -> TestResult {
     let mut app = App::new();
-    app.workspace
-        .panels
-        .peek(Source::parse("assignee:me -state:todo").map_err(|error| format!("{error:?}"))?);
+    let source = Source::parse("assignee:me -state:todo").map_err(|error| format!("{error:?}"))?;
+    app.visit(|panels, left| panels.peek(source, left));
     app.follow_selection();
     let key = active_key(&app).ok_or("a feed")?;
     let mut closed = sample_issue("i2", "DAN-2");
@@ -4198,4 +4404,23 @@ fn detail_app_with_comments() -> TestResult<App> {
     app.workspace.set_detail(detail, app.now);
 
     Ok(app)
+}
+
+#[test]
+fn a_ticket_only_the_open_detail_knows_is_recorded_at_its_newest() {
+    let mut app = App::new();
+    app.workspace.show(Some(IssueId::from_raw("i1")));
+    let mut detail = sample_detail("i1", "DAN2-7");
+    detail.updated_at = Timestamp::from_epoch(20);
+    app.workspace.set_detail(detail, app.now);
+
+    app.record_recent(sample_issue("i1", "DAN2-7"));
+
+    assert_eq!(
+        app.workspace
+            .recently_viewed
+            .first()
+            .map(|issue| issue.updated_at),
+        Some(Timestamp::from_epoch(20))
+    );
 }

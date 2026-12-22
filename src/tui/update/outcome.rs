@@ -11,12 +11,12 @@ pub(crate) enum StatusEdit {
 
 pub(crate) enum Outcome {
     Set {
-        overlay: Overlay,
+        overlay: Box<Overlay>,
         commands: Commands,
         status: StatusEdit,
     },
     Act {
-        under: Overlay,
+        pressed: String,
         action: Action,
     },
 }
@@ -24,7 +24,7 @@ pub(crate) enum Outcome {
 impl Outcome {
     pub(crate) fn set(overlay: Overlay) -> Self {
         Outcome::Set {
-            overlay,
+            overlay: Box::new(overlay),
             commands: Commands::default(),
             status: StatusEdit::Keep,
         }
@@ -36,7 +36,7 @@ impl Outcome {
 
     pub(crate) fn with(overlay: Overlay, commands: impl Into<Commands>) -> Self {
         Outcome::Set {
-            overlay,
+            overlay: Box::new(overlay),
             commands: commands.into(),
             status: StatusEdit::Keep,
         }
@@ -46,13 +46,13 @@ impl Outcome {
         Self::with(Overlay::None, commands)
     }
 
-    pub(crate) fn act(under: Overlay, action: Action) -> Self {
-        Outcome::Act { under, action }
+    pub(crate) fn act(pressed: String, action: Action) -> Self {
+        Outcome::Act { pressed, action }
     }
 
     pub(crate) fn set_reporting(overlay: Overlay, status: Status) -> Self {
         Outcome::Set {
-            overlay,
+            overlay: Box::new(overlay),
             commands: Commands::default(),
             status: StatusEdit::Set(status),
         }
@@ -60,7 +60,7 @@ impl Outcome {
 
     pub(crate) fn dismiss_reporting(commands: impl Into<Commands>, status: Status) -> Self {
         Outcome::Set {
-            overlay: Overlay::None,
+            overlay: Box::new(Overlay::None),
             commands: commands.into(),
             status: StatusEdit::Set(status),
         }

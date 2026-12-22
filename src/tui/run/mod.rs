@@ -57,7 +57,8 @@ impl Connection {
         let (setup_file, setup) = SetupFile::open(state, &namespace);
         let opened = MemoryFile::open(state, &namespace);
         let unreadable = setup.as_ref().err().cloned();
-        app.workspace.panels.restore(setup, opened.memory, app.now);
+        let now = app.now;
+        app.visit(|panels, left| panels.restore(setup, opened.memory, now, left));
 
         if let Some(cache) = crate::store::load_feeds(state, &namespace) {
             update::restore_feeds(app, cache);
@@ -964,7 +965,7 @@ mod tests {
         let mut app = App::new();
         app.session.upsert_account(outgoing.clone());
         assert!(app.session.activate("outgoing"));
-        app.workspace.panels.focus(1);
+        app.visit(|panels, left| panels.focus(1, left));
         let memory = dir
             .path()
             .join(format!("memory-{}.json", outgoing.namespace()));
@@ -1024,7 +1025,7 @@ mod tests {
             .as_ref()
             .is_some_and(super::super::status::Status::is_error));
 
-        app.workspace.panels.focus(1);
+        app.visit(|panels, left| panels.focus(1, left));
         save_due_memory(&mut app, &mut rt);
         assert_eq!(save_memory(&mut app, &mut rt), Ok(()));
         switch_workspace(&mut rt, &mut app, account("incoming"));
@@ -1056,7 +1057,7 @@ mod tests {
         let allow = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
 
         for time in ["first", "second"] {
-            app.workspace.panels.focus(1);
+            app.visit(|panels, left| panels.focus(1, left));
             allow(0o500)?;
             switch_workspace(&mut rt, &mut app, account("incoming"));
             allow(0o700)?;
@@ -1082,7 +1083,7 @@ mod tests {
             .path()
             .join(format!("memory-{}.json", workspace.namespace()));
         std::fs::write(&memory, r#"{"version":99}"#)?;
-        app.workspace.panels.focus(1);
+        app.visit(|panels, left| panels.focus(1, left));
 
         assert!(save_memory(&mut app, &mut rt).is_err());
         assert_eq!(save_memory(&mut app, &mut rt), Ok(()));
@@ -1100,7 +1101,7 @@ mod tests {
             .path()
             .join(format!("memory-{}.json", workspace.namespace()));
         std::fs::write(memory, "not json")?;
-        app.workspace.panels.focus(1);
+        app.visit(|panels, left| panels.focus(1, left));
 
         assert_eq!(save_memory(&mut app, &mut rt), Ok(()));
         assert!(app
@@ -1137,7 +1138,7 @@ mod tests {
     fn without_a_connection_no_memory_is_saved_and_nothing_fails() -> TestResult {
         let (mut rt, mut rx, dir) = offline_runtime()?;
         let mut app = App::new();
-        app.workspace.panels.focus(1);
+        app.visit(|panels, left| panels.focus(1, left));
 
         save_due_memory(&mut app, &mut rt);
 
@@ -1159,7 +1160,7 @@ mod tests {
         let mut app = App::new();
         app.session.upsert_account(workspace);
         assert!(app.session.activate("ws"));
-        app.workspace.panels.focus(1);
+        app.visit(|panels, left| panels.focus(1, left));
 
         reconnect(&mut rt, &mut app);
 

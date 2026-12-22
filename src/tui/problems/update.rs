@@ -73,7 +73,7 @@ pub(crate) fn apply(app: &mut App, mut view: ProblemsView, key: KeyEvent) -> Out
         }
         ProblemsInput::Copy => match selected.map(problem_text) {
             Some(text) => Outcome::Set {
-                overlay: Overlay::Problems(view),
+                overlay: Box::new(Overlay::Problems(view)),
                 commands: Effect::Platform(PlatformCommand::CopyToClipboard(text)).into(),
                 status: StatusEdit::Set(Status::CopiedDetails),
             },

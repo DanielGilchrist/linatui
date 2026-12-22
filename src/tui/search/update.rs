@@ -3,10 +3,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::Find;
 use crate::tui::app::App;
 use crate::tui::focus::Direction;
-use crate::tui::message::Effects;
 use crate::tui::overlay::Overlay;
-use crate::tui::status::Status;
-use crate::tui::update::{Outcome, Report};
+use crate::tui::update::Outcome;
 
 pub(crate) fn apply_find(app: &mut App, mut find: Find, key: KeyEvent) -> Outcome {
     match key.code {
@@ -46,15 +44,15 @@ pub(crate) fn refresh_find(app: &mut App, query: &str) {
     }
 }
 
-pub(crate) fn find_step(app: &mut App, direction: Direction) -> Report {
+pub(crate) fn find_step(app: &mut App, direction: Direction) {
     let Some(query) = app.ui.find_query.clone() else {
-        return Report::status(Status::NoActiveSearch);
+        return;
     };
 
     let matches = app.focused_matches(&query);
 
     let (Some(&first), Some(&last)) = (matches.first(), matches.last()) else {
-        return Effects::default().into();
+        return;
     };
 
     let current = app.focused_selection().unwrap_or(0);
@@ -74,19 +72,11 @@ pub(crate) fn find_step(app: &mut App, direction: Direction) -> Report {
     };
 
     app.reveal_focused(Some(target));
-
-    Effects::default().into()
 }
 
-pub(crate) fn open_find(app: &mut App) -> Report {
-    if app.focused_row_texts().is_empty() {
-        return Report::status(Status::NothingToSearch);
-    }
-
+pub(crate) fn open_find(app: &mut App) {
     app.set_overlay(Overlay::Find(Find {
         query: String::new(),
         origin: app.focused_selection(),
     }));
-
-    Effects::default().into()
 }

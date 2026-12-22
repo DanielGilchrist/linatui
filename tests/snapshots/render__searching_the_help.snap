@@ -3,6 +3,7 @@ source: tests/render.rs
 expression: "render_to_string(&mut app, 84, 24)"
 ---
 ╭1 [ Assigned │ My cycle ]───────────╮╭enter DAN2-7 │ m Conversation 4─────────────╮
+│In Progress 3                       ││ Wood-fired oven runs 40°C too hot on       │
 ╭Keys──────────────────────────────────────────────────────────────────────────────╮
 │ > queue█                                                                         │
 │                                                                                  │
@@ -23,6 +24,5 @@ expression: "render_to_string(&mut app, 84, 24)"
 │                                                                                  │
 │                                                                                  │
 │                                                                                  │
-│                                                                                  │
-│                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────╯
+ ↑↓ move   enter do it   esc clear

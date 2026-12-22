@@ -77,6 +77,6 @@ impl OverlayView for ImageView {
             },
         );
 
-        render(self, data.images, data.spinner, frame, area)
+        render(self, data.workspace.images(), data.spinner, frame, area)
     }
 }

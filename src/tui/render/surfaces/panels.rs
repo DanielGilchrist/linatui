@@ -136,7 +136,7 @@ fn render_panel(app: &mut App, frame: &mut Frame, panel: usize, tab: Tab, area: 
 
     if listing.rows.is_empty() {
         frame.render_widget(
-            Paragraph::new(empty_text(app, &tab.show, listing.hidden)).wrap(Wrap { trim: false }),
+            Paragraph::new(empty_text(app, &tab.show, listing.hidden())).wrap(Wrap { trim: false }),
             inner,
         );
     } else {
@@ -181,8 +181,8 @@ fn position(
     let total = listing.selectable();
     let mut parts = Vec::new();
 
-    if listing.hidden > 0 {
-        parts.push(format!("{} done", listing.hidden));
+    if listing.hidden() > 0 {
+        parts.push(format!("{} done", listing.hidden()));
     }
 
     if let Some(selected) = selected {

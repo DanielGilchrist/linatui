@@ -4,270 +4,70 @@ use KeyCode::{BackTab, Backspace, Char, Down, Enter, Esc, Left, PageDown, PageUp
 use super::keymap::{Binding, Hint, Keymap};
 use super::keys::{Action, ConfirmInput, InputInput, PickerInput};
 
-pub const COMMON: Keymap<Action> = Keymap {
-    bindings: &[
-        Binding {
-            action: Action::SelectNext,
-            keys: &[Char('j'), Down],
-            label: "move",
-        },
-        Binding {
-            action: Action::SelectPrev,
-            keys: &[Char('k'), Up],
-            label: "move",
-        },
-        Binding {
-            action: Action::HalfPageDown,
-            keys: &[PageDown],
-            label: "page down",
-        },
-        Binding {
-            action: Action::HalfPageUp,
-            keys: &[PageUp],
-            label: "page up",
-        },
-        Binding {
-            action: Action::GoPrefix,
-            keys: &[Char('g')],
-            label: "go to",
-        },
-        Binding {
-            action: Action::JumpToBottom,
-            keys: &[Char('G')],
-            label: "bottom",
-        },
-        Binding {
-            action: Action::SwapFace,
-            keys: &[Char('m')],
-            label: "ticket or conversation",
-        },
-        Binding {
-            action: Action::ToggleQueued,
-            keys: &[Char(' ')],
-            label: "queue",
-        },
-        Binding {
-            action: Action::GoToNew,
-            keys: &[Char('a')],
-            label: "next new thing",
-        },
-        Binding {
-            action: Action::Edit,
-            keys: &[Char('e')],
-            label: "edit",
-        },
-        Binding {
-            action: Action::Comment,
-            keys: &[Char('c')],
-            label: "comment",
-        },
-        Binding {
-            action: Action::OpenInBrowser,
-            keys: &[Char('o')],
-            label: "open in browser",
-        },
-        Binding {
-            action: Action::YankUrl,
-            keys: &[Char('y')],
-            label: "copy link",
-        },
-        Binding {
-            action: Action::Reload,
-            keys: &[Char('r')],
-            label: "reload",
-        },
-        Binding {
-            action: Action::ToggleZoom,
-            keys: &[Char('z')],
-            label: "full screen",
-        },
-        Binding {
-            action: Action::SetUp,
-            keys: &[Char('T')],
-            label: "set up tabs and panels",
-        },
-        Binding {
-            action: Action::Find,
-            keys: &[Char('/')],
-            label: "find",
-        },
-        Binding {
-            action: Action::FindNext,
-            keys: &[Char('n')],
-            label: "next match",
-        },
-        Binding {
-            action: Action::FindPrev,
-            keys: &[Char('N')],
-            label: "previous match",
-        },
-        Binding {
-            action: Action::Workspaces,
-            keys: &[Char('w')],
-            label: "workspaces",
-        },
-        Binding {
-            action: Action::Problems,
-            keys: &[Char('!')],
-            label: "problems",
-        },
-        Binding {
-            action: Action::ViewImage,
-            keys: &[Char('I')],
-            label: "view image",
-        },
-        Binding {
-            action: Action::ToggleImages,
-            keys: &[Char('t')],
-            label: "show or hide images",
-        },
-        Binding {
-            action: Action::Help,
-            keys: &[Char('?')],
-            label: "all keys",
-        },
-        Binding {
-            action: Action::Quit,
-            keys: &[Char('q')],
-            label: "quit",
-        },
-    ],
-};
+pub const PANEL_KEYS: [char; 9] = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
-pub const LIST_KEYS: Keymap<Action> = Keymap {
-    bindings: &[
-        Binding {
-            action: Action::EnterMain,
-            keys: &[Enter, Char('l'), Right],
-            label: "read",
-        },
-        Binding {
-            action: Action::NextPanel,
-            keys: &[Tab],
-            label: "next panel",
-        },
-        Binding {
-            action: Action::PrevPanel,
-            keys: &[BackTab],
-            label: "previous panel",
-        },
-        Binding {
-            action: Action::NextTab,
-            keys: &[Char(']')],
-            label: "next tab",
-        },
-        Binding {
-            action: Action::PrevTab,
-            keys: &[Char('[')],
-            label: "previous tab",
-        },
-        Binding {
-            action: Action::ScrollMainDown,
-            keys: &[Char('J')],
-            label: "scroll the main panel",
-        },
-        Binding {
-            action: Action::ScrollMainUp,
-            keys: &[Char('K')],
-            label: "scroll the main panel",
-        },
-        Binding {
-            action: Action::ToggleDone,
-            keys: &[Char('u')],
-            label: "done",
-        },
-        Binding {
-            action: Action::SeeAll,
-            keys: &[Char('U')],
-            label: "mark all here as seen",
-        },
-        Binding {
-            action: Action::ToggleClosed,
-            keys: &[Char('.')],
-            label: "show or hide finished",
-        },
-        Binding {
-            action: Action::Fold,
-            keys: &[Char('-')],
-            label: "fold",
-        },
-        Binding {
-            action: Action::Unfold,
-            keys: &[Char('=')],
-            label: "unfold",
-        },
-        Binding {
-            action: Action::Display,
-            keys: &[Char('v')],
-            label: "grouping and sorting",
-        },
-        Binding {
-            action: Action::QueueEarlier,
-            keys: &[Char('<')],
-            label: "earlier",
-        },
-        Binding {
-            action: Action::QueueLater,
-            keys: &[Char('>')],
-            label: "later",
-        },
-        Binding {
-            action: Action::KeepTab,
-            keys: &[Char('p')],
-            label: "keep this tab",
-        },
-        Binding {
-            action: Action::Back,
-            keys: &[Esc, Backspace],
-            label: "back",
-        },
-        Binding {
-            action: Action::ClearRecent,
-            keys: &[Char('x')],
-            label: "clear all",
-        },
-    ],
-};
+pub type Layer = &'static [(Action, &'static [KeyCode])];
 
-pub const MAIN_KEYS: Keymap<Action> = Keymap {
-    bindings: &[
-        Binding {
-            action: Action::Back,
-            keys: &[Esc, Char('h'), Left, Backspace],
-            label: "back",
-        },
-        Binding {
-            action: Action::SwapFace,
-            keys: &[Char('m'), Char(']'), Char('[')],
-            label: "ticket or conversation",
-        },
-        Binding {
-            action: Action::React,
-            keys: &[Char('+')],
-            label: "react",
-        },
-    ],
-};
+pub const COMMON: Layer = &[
+    (Action::SelectNext, &[Char('j'), Down]),
+    (Action::SelectPrev, &[Char('k'), Up]),
+    (Action::HalfPageDown, &[PageDown]),
+    (Action::HalfPageUp, &[PageUp]),
+    (Action::GoPrefix, &[Char('g')]),
+    (Action::JumpToBottom, &[Char('G')]),
+    (Action::SwapFace, &[Char('m')]),
+    (Action::ToggleQueued, &[Char(' ')]),
+    (Action::GoToNew, &[Char('a')]),
+    (Action::Edit, &[Char('e')]),
+    (Action::Comment, &[Char('c')]),
+    (Action::OpenInBrowser, &[Char('o')]),
+    (Action::YankUrl, &[Char('y')]),
+    (Action::Reload, &[Char('r')]),
+    (Action::ToggleZoom, &[Char('z')]),
+    (Action::SetUp, &[Char('T')]),
+    (Action::Find, &[Char('/')]),
+    (Action::FindNext, &[Char('n')]),
+    (Action::FindPrev, &[Char('N')]),
+    (Action::Workspaces, &[Char('w')]),
+    (Action::Problems, &[Char('!')]),
+    (Action::ViewImage, &[Char('I')]),
+    (Action::ToggleImages, &[Char('t')]),
+    (Action::Help, &[Char('?')]),
+    (Action::Quit, &[Char('q')]),
+];
 
-pub const CONVERSATION_KEYS: Keymap<Action> = Keymap {
-    bindings: &[
-        Binding {
-            action: Action::Reply,
-            keys: &[Char('r')],
-            label: "reply",
-        },
-        Binding {
-            action: Action::EditComment,
-            keys: &[Char('e')],
-            label: "edit your comment",
-        },
-        Binding {
-            action: Action::DeleteComment,
-            keys: &[Char('d')],
-            label: "delete your comment",
-        },
-    ],
-};
+pub const LIST_KEYS: Layer = &[
+    (Action::EnterMain, &[Enter, Char('l'), Right]),
+    (Action::NextPanel, &[Tab]),
+    (Action::PrevPanel, &[BackTab]),
+    (Action::NextTab, &[Char(']')]),
+    (Action::PrevTab, &[Char('[')]),
+    (Action::ScrollMainDown, &[Char('J')]),
+    (Action::ScrollMainUp, &[Char('K')]),
+    (Action::ToggleDone, &[Char('u')]),
+    (Action::SeeAll, &[Char('U')]),
+    (Action::ToggleClosed, &[Char('.')]),
+    (Action::Fold, &[Char('-')]),
+    (Action::Unfold, &[Char('=')]),
+    (Action::Display, &[Char('v')]),
+    (Action::QueueEarlier, &[Char('<')]),
+    (Action::QueueLater, &[Char('>')]),
+    (Action::KeepTab, &[Char('p')]),
+    (Action::Back, &[Esc, Backspace]),
+    (Action::ClearRecent, &[Char('x')]),
+];
+
+pub const MAIN_KEYS: Layer = &[
+    (Action::Back, &[Esc, Char('h'), Left, Backspace]),
+    (Action::SwapFace, &[Char('m'), Char(']'), Char('[')]),
+    (Action::React, &[Char('+')]),
+];
+
+pub const CONVERSATION_KEYS: Layer = &[
+    (Action::Reply, &[Char('r')]),
+    (Action::EditComment, &[Char('e')]),
+    (Action::DeleteComment, &[Char('d')]),
+];
 
 pub const GO_GROUP: Keymap<Action> = Keymap {
     bindings: &[
@@ -314,25 +114,11 @@ pub const EDIT_GROUP: Keymap<Action> = Keymap {
     ],
 };
 
-pub const CTRL: Keymap<Action> = Keymap {
-    bindings: &[
-        Binding {
-            action: Action::HalfPageDown,
-            keys: &[Char('d')],
-            label: "page down",
-        },
-        Binding {
-            action: Action::HalfPageUp,
-            keys: &[Char('u')],
-            label: "page up",
-        },
-        Binding {
-            action: Action::BrowseRecent,
-            keys: &[Char('o')],
-            label: "recently viewed",
-        },
-    ],
-};
+pub const CTRL: Layer = &[
+    (Action::HalfPageDown, &[Char('d')]),
+    (Action::HalfPageUp, &[Char('u')]),
+    (Action::BrowseRecent, &[Char('o')]),
+];
 
 pub const VIEW_GROUP: Keymap<Action> = Keymap {
     bindings: &[

@@ -10,6 +10,23 @@ expression: "render_styled_to_string(&mut app, 84, 24)"
     [38] fg=Some(Reset) bg=Some(Reset) mod=DIM "╭"
     [39] fg=Some(Reset) bg=Some(Reset) mod=BOLD | DIM "Assigned"
     [47] fg=Some(Reset) bg=Some(Reset) mod=DIM "────────────────────────────────────╮"
+│⠋  Loading…                         ││ Assigned                                   │
+    [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [1] fg=Some(Reset) bg=Some(Reset) mod=DIM "⠋  Loading…"
+    [37] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [38] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+    [40] fg=Some(Reset) bg=Some(Reset) mod=BOLD "Assigned"
+    [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+│                                    ││                                            │
+    [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [37] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [38] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+    [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+│                                    ││                                            │
+    [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [37] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
+    [38] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+    [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
 ╭Keys──────────────────────────────────────────────────────────────────────────────╮
     [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "╭"
     [1] fg=Some(Yellow) bg=Some(Reset) mod=BOLD "Keys"
@@ -27,11 +44,11 @@ expression: "render_styled_to_string(&mut app, 84, 24)"
     [2] fg=Some(Magenta) bg=Some(Reset) mod=BOLD "On Assigned"
     [40] fg=Some(Magenta) bg=Some(Reset) mod=BOLD "Getting around"
     [83] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-│      v  change grouping, sorting       1 2 3  the panel with that number         │
+│      v  change grouping, sorting         1-9  the panel with that number         │
     [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [2] fg=Some(Yellow) bg=Some(Reset) mod=NONE "     v"
     [8] fg=Some(Reset) bg=Some(Reset) mod=NONE "  change grouping, sorting      "
-    [40] fg=Some(Yellow) bg=Some(Reset) mod=NONE " 1 2 3"
+    [40] fg=Some(Yellow) bg=Some(Reset) mod=NONE "   1-9"
     [46] fg=Some(Reset) bg=Some(Reset) mod=NONE "  the panel with that number         "
     [83] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
 │      U  mark all here as seen            tab  next panel on the left             │
@@ -48,26 +65,6 @@ expression: "render_styled_to_string(&mut app, 84, 24)"
     [40] fg=Some(Yellow) bg=Some(Reset) mod=NONE "   [ ]"
     [46] fg=Some(Reset) bg=Some(Reset) mod=NONE "  previous / next tab                "
     [83] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-│                                        enter  into the main panel                │
-    [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [40] fg=Some(Yellow) bg=Some(Reset) mod=NONE " enter"
-    [46] fg=Some(Reset) bg=Some(Reset) mod=NONE "  into the main panel                "
-    [83] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-│                                          esc  back to the list                   │
-    [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [40] fg=Some(Yellow) bg=Some(Reset) mod=NONE "   esc"
-    [46] fg=Some(Reset) bg=Some(Reset) mod=NONE "  back to the list                   "
-    [83] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-│                                            m  flip ticket / conversation         │
-    [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [40] fg=Some(Yellow) bg=Some(Reset) mod=NONE "     m"
-    [46] fg=Some(Reset) bg=Some(Reset) mod=NONE "  flip ticket / conversation         "
-    [83] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-│                                          J K  scroll it from the list            │
-    [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [40] fg=Some(Yellow) bg=Some(Reset) mod=NONE "   J K"
-    [46] fg=Some(Reset) bg=Some(Reset) mod=NONE "  scroll it from the list            "
-    [83] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
 │                                            a  next new thing                     │
     [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [40] fg=Some(Yellow) bg=Some(Reset) mod=NONE "     a"
@@ -77,11 +74,6 @@ expression: "render_styled_to_string(&mut app, 84, 24)"
     [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [40] fg=Some(Yellow) bg=Some(Reset) mod=NONE "    go"
     [46] fg=Some(Reset) bg=Some(Reset) mod=NONE "  open any ticket or view            "
-    [83] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-│                                       ctrl-o  recently viewed                    │
-    [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [40] fg=Some(Yellow) bg=Some(Reset) mod=NONE "ctrl-o"
-    [46] fg=Some(Reset) bg=Some(Reset) mod=NONE "  recently viewed                    "
     [83] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
 │                                       Anywhere                                   │
     [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
@@ -96,11 +88,6 @@ expression: "render_styled_to_string(&mut app, 84, 24)"
     [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
     [40] fg=Some(Yellow) bg=Some(Reset) mod=NONE "     T"
     [46] fg=Some(Reset) bg=Some(Reset) mod=NONE "  set up tabs and panels             "
-    [83] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-│                                            /  find here                          │
-    [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
-    [40] fg=Some(Yellow) bg=Some(Reset) mod=NONE "     /"
-    [46] fg=Some(Reset) bg=Some(Reset) mod=NONE "  find here                          "
     [83] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
 │                                           gs  search every ticket                │
     [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
@@ -124,3 +111,12 @@ expression: "render_styled_to_string(&mut app, 84, 24)"
     [83] fg=Some(Yellow) bg=Some(Reset) mod=NONE "│"
 ╰──────────────────────────────────────────────────────────────────────────────────╯
     [0] fg=Some(Yellow) bg=Some(Reset) mod=NONE "╰──────────────────────────────────────────────────────────────────────────────────╯"
+│⠋  Loading…                         ││                                            │
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "│⠋  Loading…"
+    [37] fg=Some(Reset) bg=Some(Reset) mod=DIM "││"
+    [83] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
+╰────────────────────────────────────╯╰────────────────────────────────────────────╯
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "╰────────────────────────────────────╯╰────────────────────────────────────────────╯"
+ type to search   esc close                                    Test · connecting…
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM " type to search   esc close"
+    [63] fg=Some(Cyan) bg=Some(Reset) mod=NONE "Test · connecting…"
