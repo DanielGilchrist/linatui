@@ -1,10 +1,12 @@
 use std::num::NonZeroUsize;
 
+use crossterm::style::ContentStyle;
 use ratatui::{
-    backend::TestBackend,
+    backend::{IntoCrossterm, TestBackend},
     buffer::{Buffer, Cell},
     Terminal,
 };
+use unicode_width::UnicodeWidthStr;
 
 use super::render;
 use crate::tui::app::App;
@@ -21,6 +23,34 @@ pub fn render_styled_to_string(app: &mut App, width: u16, height: u16) -> String
     let Ok(_) = terminal.draw(|frame| render(app, frame));
 
     buffer_to_styled_string(terminal.backend().buffer())
+}
+
+pub fn render_ansi_to_string(app: &mut App, width: u16, height: u16) -> String {
+    let Ok(mut terminal) = Terminal::new(TestBackend::new(width, height));
+    let Ok(_) = terminal.draw(|frame| render(app, frame));
+
+    buffer_to_ansi(terminal.backend().buffer())
+}
+
+fn buffer_to_ansi(buffer: &Buffer) -> String {
+    let mut out = String::new();
+
+    for row in rows(buffer) {
+        let mut cells = row.iter();
+
+        while let Some(cell) = cells.next() {
+            let style: ContentStyle = cell.style().into_crossterm();
+            out.push_str(&style.apply(cell.symbol()).to_string());
+
+            for _ in 1..cell.symbol().width() {
+                cells.next();
+            }
+        }
+
+        out.push('\n');
+    }
+
+    out
 }
 
 fn rows(buffer: &Buffer) -> impl Iterator<Item = &[Cell]> {

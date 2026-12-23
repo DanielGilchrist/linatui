@@ -1,21 +1,25 @@
-use std::path::PathBuf;
+mod build;
+mod update;
+
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
-use clap::{Parser, Subcommand};
+use anyhow::{anyhow, Context, Result};
+use clap::{Parser, Subcommand, ValueEnum};
 use crossterm::event::{KeyCode, KeyEvent};
-use linear_tui::api::prelude::*;
-use linear_tui::api::{self, fixture::FixtureClient, Client, Credential};
-use linear_tui::store::{Account, StateDir};
-use linear_tui::tui::render::theme::ColourMode;
-use linear_tui::tui::run::Bootstrap;
-use linear_tui::tui::{self, app::App, panels::Source};
+use linatui::api::prelude::*;
+use linatui::api::{self, fixture::FixtureClient, Client, Credential};
+use linatui::store::{Account, StateDir};
+use linatui::tui::render::theme::ColourMode;
+use linatui::tui::run::Bootstrap;
+use linatui::tui::{self, app::App, panels::Source};
 use ratatui_image::picker::Picker;
 
 const API_KEY_VARIABLE: &str = "LINEAR_API_KEY";
+const EARLIER_NAME: &str = "linear-tui";
 
 #[derive(Parser)]
-#[command(author, version, about, long_about = None)]
+#[command(author, version = build::THIS.to_string(), about, long_about = None)]
 struct Args {
     #[arg(long, global = true)]
     api_key: Option<String>,
@@ -26,8 +30,12 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(about = "Print one screen, from made-up data unless --fixture is given")]
     Render(RenderArgs),
+    #[command(about = "Save your own tickets as a fixture for render")]
     Record(RecordArgs),
+    #[command(about = "Replace this program with the newest published build")]
+    Update(update::Wanted),
 }
 
 #[derive(Parser)]
@@ -49,6 +57,24 @@ struct RenderArgs {
 
     #[arg(long, default_value_t = 44)]
     height: u16,
+
+    #[arg(long, value_enum, default_value_t = Format::Text)]
+    format: Format,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    Text,
+    Ansi,
+}
+
+impl Format {
+    fn draw(self, app: &mut App, width: u16, height: u16) -> String {
+        match self {
+            Format::Text => tui::render_to_string(app, width, height),
+            Format::Ansi => tui::render_ansi_to_string(app, width, height),
+        }
+    }
 }
 
 #[derive(Parser)]
@@ -66,6 +92,7 @@ async fn main() -> Result<()> {
         Some(Command::Record(record_args)) => {
             record(&resolve_api_key(&args.api_key)?, record_args).await
         }
+        Some(Command::Update(wanted)) => update::run(&wanted),
         None => run_tui(bootstrap(args.api_key)).await,
     }
 }
@@ -98,8 +125,9 @@ async fn run_tui(bootstrap: Bootstrap) -> Result<()> {
         tui::render::theme::init_overrides(overrides);
     }
 
-    let path = host_state_dir().ok_or_else(|| anyhow!("Could not resolve a state directory"))?;
-    migrate_legacy_state_dir(&path);
+    let home = home().ok_or_else(|| anyhow!("Could not resolve a home directory"))?;
+    let path = state_base(&home).join(linatui::APP_NAME);
+    adopt_state(&path, &earlier_state_dirs(&home))?;
 
     drop(ratatui::init());
     let mut app = App::new();
@@ -109,46 +137,46 @@ async fn run_tui(bootstrap: Bootstrap) -> Result<()> {
     result
 }
 
-fn host_state_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-
-    #[cfg(target_os = "macos")]
-    let base = home.join("Library/Application Support");
-
-    #[cfg(target_os = "linux")]
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".local/state"));
-
-    Some(base.join(linear_tui::APP_NAME))
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
 }
 
 #[cfg(target_os = "macos")]
-fn migrate_legacy_state_dir(new: &std::path::Path) {
-    if new.exists() {
-        return;
-    }
-
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return;
-    };
-
-    let old = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".local/state"))
-        .join(linear_tui::APP_NAME);
-
-    if old.exists() {
-        if let Some(parent) = new.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-
-        let _ = std::fs::rename(&old, new);
-    }
+fn state_base(home: &Path) -> PathBuf {
+    home.join("Library/Application Support")
 }
 
-#[cfg(not(target_os = "macos"))]
-fn migrate_legacy_state_dir(_new: &std::path::Path) {}
+#[cfg(target_os = "linux")]
+fn state_base(home: &Path) -> PathBuf {
+    xdg_state_home(home)
+}
+
+fn xdg_state_home(home: &Path) -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/state"))
+}
+
+fn earlier_state_dirs(home: &Path) -> [PathBuf; 2] {
+    [state_base(home), xdg_state_home(home)].map(|base| base.join(EARLIER_NAME))
+}
+
+fn adopt_state(current: &Path, earlier: &[PathBuf]) -> Result<()> {
+    if current.exists() {
+        return Ok(());
+    }
+
+    match earlier.iter().find(|directory| directory.exists()) {
+        Some(found) => std::fs::rename(found, current).with_context(|| {
+            format!(
+                "Could not move {} to {}",
+                found.display(),
+                current.display()
+            )
+        }),
+        None => Ok(()),
+    }
+}
 
 fn image_picker() -> Picker {
     Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks())
@@ -161,17 +189,15 @@ fn colour_mode() -> ColourMode {
     }
 }
 
-fn theme_overrides() -> Result<Option<linear_tui::tui::render::theme::Overrides>> {
-    use anyhow::Context;
-
-    let Some(path) = std::env::var_os("LINEAR_TUI_THEME").map(PathBuf::from) else {
+fn theme_overrides() -> Result<Option<linatui::tui::render::theme::Overrides>> {
+    let Some(path) = std::env::var_os("LINATUI_THEME").map(PathBuf::from) else {
         return Ok(None);
     };
 
     let json = std::fs::read_to_string(&path)
         .with_context(|| format!("Could not read theme file {}", path.display()))?;
 
-    let overrides = linear_tui::tui::render::theme::Overrides::parse(&json)
+    let overrides = linatui::tui::render::theme::Overrides::parse(&json)
         .with_context(|| format!("Could not parse theme file {}", path.display()))?;
 
     Ok(Some(overrides))
@@ -208,13 +234,13 @@ async fn headless_render(args: RenderArgs) -> Result<()> {
 
     show_settled(&mut app, api.as_ref()).await;
 
-    let mut output = tui::render_to_string(&mut app, args.width, args.height);
+    let mut output = args.format.draw(&mut app, args.width, args.height);
 
     for key in presses(args.keys.as_deref().unwrap_or_default()) {
         let commands = tui::update::handle_key(&mut app, key);
         tui::run::settle(&mut app, api.as_ref(), commands).await;
         show_settled(&mut app, api.as_ref()).await;
-        output = tui::render_to_string(&mut app, args.width, args.height);
+        output = args.format.draw(&mut app, args.width, args.height);
     }
 
     print!("{output}");
@@ -291,4 +317,50 @@ async fn record(api_key: &str, args: RecordArgs) -> Result<()> {
     eprintln!("Wrote fixture to {}", args.out.display());
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_saved_under_the_earlier_name_is_kept() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let current = home.path().join("linatui");
+        let missing = home.path().join("missing");
+        let earlier = home.path().join("linear-tui");
+        std::fs::create_dir(&earlier)?;
+        std::fs::write(earlier.join("accounts.json"), "logins")?;
+
+        adopt_state(&current, &[missing, earlier.clone()])?;
+
+        assert_eq!(
+            std::fs::read_to_string(current.join("accounts.json"))?,
+            "logins"
+        );
+        assert!(!earlier.exists());
+
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_saved_now_is_never_replaced_by_the_earlier_name() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let current = home.path().join("linatui");
+        let earlier = home.path().join("linear-tui");
+        std::fs::create_dir(&current)?;
+        std::fs::create_dir(&earlier)?;
+        std::fs::write(current.join("accounts.json"), "now")?;
+        std::fs::write(earlier.join("accounts.json"), "before")?;
+
+        adopt_state(&current, std::slice::from_ref(&earlier))?;
+
+        assert_eq!(
+            std::fs::read_to_string(current.join("accounts.json"))?,
+            "now"
+        );
+        assert!(earlier.exists());
+
+        Ok(())
+    }
 }

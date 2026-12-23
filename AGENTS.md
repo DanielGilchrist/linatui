@@ -1,4 +1,4 @@
-# linear-tui
+# linatui
 
 A ratatui client for Linear.
 
@@ -14,12 +14,14 @@ cargo test
 
 - A bug fix ships with a regression test that was seen to fail without the fix.
 - A snapshot change is read before it is accepted.
+- A change to what the README shows or says updates it, and its screenshots, in the same change.
 - A key change goes in the bindings, never in a hand-written hint.
 
 ## Tools
 
 ```sh
-cargo run -- render --fixture fixtures/dans-donuts.json --keys "3 enter m"   # one screen as text, no network
+cargo run -- render --fixture fixtures/dans-donuts.json --keys "3 enter m"   # one screen as text, no network, --format ansi keeps the colours
+docs/images/shoot.py                       # redraw the README's screenshots, needs Chrome
 ```
 
 Checks against real Linear are read-only, with `HOME` pointing at a scratch directory. Never use the real state directory, print a credential, or put real workspace data in the repo.
@@ -38,6 +40,7 @@ keys, messages ──▶ update(&mut App) ──▶ Commands ──▶ run (netw
 - `src/api/model`: domain types. No GraphQL (except the id conversion in `id.rs`), no ratatui.
 - `src/api/queries`, `src/api/client`: cynic fragments and the live client. GraphQL shapes stop at `client/map.rs`.
 - `src/api/fixture`: the offline client behind the same traits. A new API method gets a fixture implementation.
+- `src/build.rs`, `src/update.rs`: which build this is, and `linatui update`. They belong to the binary, not the library.
 - `src/github.rs`: asks the `gh` command about linked pull requests.
 - `src/tui/update`, `*/update.rs`: handle keys and messages, and return `Commands`.
 - `src/tui/run`: carries commands out. `run/session.rs` owns logins and switching workspace, `run/screen.rs` writes to the terminal and keeps rows aligned around emoji.

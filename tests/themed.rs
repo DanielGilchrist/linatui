@@ -3,9 +3,9 @@ mod home;
 mod support;
 
 use home::open_home;
-use linear_tui::api::fixture::FixtureClient;
-use linear_tui::tui::render::theme::{self, ColourMode, Overrides};
-use linear_tui::tui::render_styled_to_string;
+use linatui::api::fixture::FixtureClient;
+use linatui::tui::render::theme::{self, ColourMode, Overrides};
+use linatui::tui::render_styled_to_string;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

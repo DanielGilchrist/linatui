@@ -1,4 +1,4 @@
-use linear_tui::api::{
+use linatui::api::{
     IssueId, IssueSummary, NotificationId, NotificationItem, StateType, Timestamp, WorkflowState,
 };
 

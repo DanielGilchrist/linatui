@@ -7,7 +7,7 @@ pub(crate) mod surfaces;
 pub mod theme;
 pub(crate) mod widgets;
 
-pub use snapshot::{render_styled_to_string, render_to_string};
+pub use snapshot::{render_ansi_to_string, render_styled_to_string, render_to_string};
 
 use std::collections::HashMap;
 

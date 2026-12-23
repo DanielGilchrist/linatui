@@ -4,7 +4,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
 fn headless_render_shows_the_ticket_beside_its_conversation() -> TestResult {
-    let output = Command::new(env!("CARGO_BIN_EXE_linear-tui"))
+    let output = Command::new(env!("CARGO_BIN_EXE_linatui"))
         .args([
             "render",
             "--show",
@@ -44,7 +44,7 @@ fn headless_render_shows_the_ticket_beside_its_conversation() -> TestResult {
 
 #[test]
 fn headless_render_presses_the_keys_it_is_given() -> TestResult {
-    let output = Command::new(env!("CARGO_BIN_EXE_linear-tui"))
+    let output = Command::new(env!("CARGO_BIN_EXE_linatui"))
         .args([
             "render",
             "--fixture",
@@ -61,6 +61,24 @@ fn headless_render_presses_the_keys_it_is_given() -> TestResult {
 
     assert!(output.status.success());
     assert!(stdout.contains("esc back to Inbox"), "got:\n{stdout}");
+
+    Ok(())
+}
+
+#[test]
+fn headless_render_keeps_colours_when_asked_for_ansi() -> TestResult {
+    let render = |format: &str| {
+        Command::new(env!("CARGO_BIN_EXE_linatui"))
+            .args(["render", "--fixture", "fixtures/dans-donuts.json"])
+            .args(["--format", format])
+            .env_remove("NO_COLOR")
+            .output()
+    };
+    let text = String::from_utf8(render("text")?.stdout)?;
+    let ansi = String::from_utf8(render("ansi")?.stdout)?;
+
+    assert!(!text.contains('\u{1b}'));
+    assert!(ansi.contains("\u{1b}["));
 
     Ok(())
 }

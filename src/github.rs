@@ -461,7 +461,7 @@ mod tests {
             PullAddress::parse("https://github.com/dans-donuts/oven/pull/7").ok_or("an address")?;
 
         assert_eq!(
-            fetch("linear-tui-no-such-gh", &address).await,
+            fetch("linatui-no-such-gh", &address).await,
             Err(PullFailure::NotInstalled)
         );
         assert_eq!(fetch("true", &address).await, Err(PullFailure::Unreadable));

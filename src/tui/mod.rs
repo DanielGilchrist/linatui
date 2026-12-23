@@ -27,5 +27,5 @@ pub mod update;
 pub mod workspace;
 
 pub use app::App;
-pub use render::{render, render_styled_to_string, render_to_string};
+pub use render::{render, render_ansi_to_string, render_styled_to_string, render_to_string};
 pub use run::run;

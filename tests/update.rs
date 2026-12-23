@@ -4,36 +4,36 @@ mod support;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use items::{base_issue, base_notification as notification};
-use linear_tui::api::fixture::FixtureClient;
-use linear_tui::api::prelude::*;
-use linear_tui::api::{
+use linatui::api::fixture::FixtureClient;
+use linatui::api::prelude::*;
+use linatui::api::{
     CommentId, Cursor, GroupBy, IssueId, IssueRef, IssueSummary, Label, LabelChange, LabelId,
     Order, OrderDirection, Page, Reaction, ReactionId, ReactionTarget, Rgb, SortBy, StateId,
     StateType, TeamId, Timestamp, UserId, ViewId,
 };
-use linear_tui::api::{Credential, ImageFetchError, ImageUrl, IssueUpdate, OAuthToken, Priority};
-use linear_tui::store::Account;
-use linear_tui::tui::accounts::{
+use linatui::api::{Credential, ImageFetchError, ImageUrl, IssueUpdate, OAuthToken, Priority};
+use linatui::store::Account;
+use linatui::tui::accounts::{
     AccountOrigin, AddedBy, AuthState, CheckOutcome, WorkspaceRow, CHECK_TTL_SECS,
 };
-use linear_tui::tui::app::{Activity, App, RECENT_CAP};
-use linear_tui::tui::cache::{CacheStatus, Remote};
-use linear_tui::tui::comments::Compose;
-use linear_tui::tui::event::Redraw;
-use linear_tui::tui::feed::{Feed, FeedKey, FeedRequest};
-use linear_tui::tui::focus::{Direction, Face, Focus, Reveal};
-use linear_tui::tui::issue_edit::{LabelResults, Labels, PickerKind};
-use linear_tui::tui::message::{
+use linatui::tui::app::{Activity, App, RECENT_CAP};
+use linatui::tui::cache::{CacheStatus, Remote};
+use linatui::tui::comments::Compose;
+use linatui::tui::event::Redraw;
+use linatui::tui::feed::{Feed, FeedKey, FeedRequest};
+use linatui::tui::focus::{Direction, Face, Focus, Reveal};
+use linatui::tui::issue_edit::{LabelResults, Labels, PickerKind};
+use linatui::tui::message::{
     ApiCommand, Commands, Effect, Effects, FailureTarget, FeedPayload, ImageCommand, ImageFailure,
     Message, PlatformCommand, RequestError, RuntimeCommand, StoreCommand,
 };
-use linear_tui::tui::overlay::{InputPurpose, Overlay};
-use linear_tui::tui::panels::{Query, Source};
-use linear_tui::tui::problems::Remedy;
-use linear_tui::tui::render::Pane;
-use linear_tui::tui::render_to_string;
-use linear_tui::tui::status::Status;
-use linear_tui::tui::update::{apply as apply_all, handle_key as handle_key_all, tick};
+use linatui::tui::overlay::{InputPurpose, Overlay};
+use linatui::tui::panels::{Query, Source};
+use linatui::tui::problems::Remedy;
+use linatui::tui::render::Pane;
+use linatui::tui::render_to_string;
+use linatui::tui::status::Status;
+use linatui::tui::update::{apply as apply_all, handle_key as handle_key_all, tick};
 use support::sign_in;
 
 fn upload(path: &str) -> TestResult<ImageUrl> {
@@ -604,7 +604,7 @@ fn copying_a_problem_puts_its_detail_on_the_clipboard() -> TestResult {
         Message::Failed {
             target: FailureTarget::Teams,
             error: RequestError::Other(
-                linear_tui::tui::problems::Report::new("Couldn't reach Linear")
+                linatui::tui::problems::Report::new("Couldn't reach Linear")
                     .with_detail("connection refused"),
             ),
         },
@@ -739,7 +739,7 @@ async fn in_progress_filter_returns_only_started() -> TestResult {
     assert!(page
         .items
         .iter()
-        .all(|i| i.state.state_type == linear_tui::api::StateType::Started));
+        .all(|i| i.state.state_type == linatui::api::StateType::Started));
 
     Ok(())
 }
@@ -1238,7 +1238,7 @@ fn reconnect_reissues_an_in_flight_feed_rather_than_orphaning_it() -> TestResult
         .ok_or("the feed cell exists")?
         .in_flight());
 
-    let commands = linear_tui::tui::update::reconnect(&mut app);
+    let commands = linatui::tui::update::reconnect(&mut app);
 
     assert!(
         commands
@@ -1281,7 +1281,7 @@ fn a_reconnect_leaves_no_cell_in_flight_without_a_pending_reply() {
     app.workspace.begin_detail();
     app.workspace.show(None);
 
-    linear_tui::tui::update::reconnect(&mut app);
+    linatui::tui::update::reconnect(&mut app);
 
     assert!(
         !app.workspace.detail().in_flight(),
@@ -1294,7 +1294,7 @@ fn reconnect_reissues_a_loading_detail() {
     let mut app = detail_app();
     app.workspace.begin_detail();
 
-    let commands = linear_tui::tui::update::reconnect(&mut app);
+    let commands = linatui::tui::update::reconnect(&mut app);
 
     assert!(
         commands.iter().any(|command| matches!(
@@ -1326,7 +1326,7 @@ fn reconnect_reissues_a_loading_image() -> TestResult {
     );
     handle_key(&mut app, press(KeyCode::Char('t')))?;
 
-    let commands = linear_tui::tui::update::reconnect(&mut app);
+    let commands = linatui::tui::update::reconnect(&mut app);
 
     assert!(
         commands.iter().any(|command| matches!(
@@ -1355,7 +1355,7 @@ fn reconnect_reissues_a_loading_view_feed() -> TestResult {
         .get_or_default(&key)
         .begin(&FeedRequest::Refresh);
 
-    let commands = linear_tui::tui::update::reconnect(&mut app);
+    let commands = linatui::tui::update::reconnect(&mut app);
 
     assert!(
         commands
@@ -1376,7 +1376,7 @@ fn a_reconnect_unwedges_a_searching_picker() -> TestResult {
     handle_key(&mut app, press(KeyCode::Enter))?;
     assert!(app.overlay_in_flight());
 
-    linear_tui::tui::update::reconnect(&mut app);
+    linatui::tui::update::reconnect(&mut app);
 
     assert!(
         !app.overlay_in_flight(),
@@ -1476,7 +1476,7 @@ fn a_picker_opened_onto_an_in_flight_cell_shows_loading() -> TestResult {
 
 #[test]
 fn switching_the_workspace_clears_the_ui_pointing_at_the_old_one() -> TestResult {
-    let filter = linear_tui::api::IssueFilter::assigned_to_me();
+    let filter = linatui::api::IssueFilter::assigned_to_me();
     let mut app = detail_app();
     assert!(app.workspace.detail().value().is_some());
 
@@ -1800,10 +1800,10 @@ fn talkative_app() -> TestResult<App> {
     Ok(app)
 }
 
-fn talkative_detail(count: usize) -> linear_tui::api::IssueDetail {
+fn talkative_detail(count: usize) -> linatui::api::IssueDetail {
     let mut detail = sample_detail("i1", "DAN2-7");
     detail.comments = (1..=count)
-        .map(|n| linear_tui::api::Comment {
+        .map(|n| linatui::api::Comment {
             created_at: Timestamp::from_epoch(i64::try_from(n).unwrap_or_default() * 60),
             ..comment(&format!("c{n}"), None, &format!("remark {n} ends"))
         })
@@ -1936,7 +1936,7 @@ fn deleting_the_selected_comment_off_screen_brings_the_next_one_into_view() -> T
     Ok(())
 }
 
-fn with_a_long_comment(id: &str, identifier: &str) -> linear_tui::api::IssueDetail {
+fn with_a_long_comment(id: &str, identifier: &str) -> linatui::api::IssueDetail {
     let mut detail = sample_detail(id, identifier);
     detail.comments = vec![
         comment("c1", None, &"a long line\n\n".repeat(30)),
@@ -2185,13 +2185,13 @@ fn newest_comment_reveal_selects_the_new_comment() -> TestResult {
     app.reveal_focused(Some(0));
 
     let mut detail = app.workspace.detail().value().cloned().ok_or("detail")?;
-    detail.comments.push(linear_tui::api::Comment {
+    detail.comments.push(linatui::api::Comment {
         id: CommentId::from_raw("c_new"),
         parent_id: None,
         author: Some("dan".into()),
         is_mine: true,
         body: "fresh".into(),
-        created_at: linear_tui::api::Timestamp::from("2026-07-16T12:00:00Z"),
+        created_at: linatui::api::Timestamp::from("2026-07-16T12:00:00Z"),
         reactions: vec![],
     });
     apply(
@@ -3345,7 +3345,7 @@ fn t_in_reading_mode_shows_only_the_description_images() -> TestResult {
 
     let mut detail = sample_detail("i1", "DAN2-7");
     detail.description = Some(format!("look\n\n![shot]({described})"));
-    detail.comments = vec![linear_tui::api::Comment {
+    detail.comments = vec![linatui::api::Comment {
         id: CommentId::from_raw("c1"),
         parent_id: None,
         author: Some("dan".into()),
@@ -3782,7 +3782,7 @@ fn a_reply_for_an_issue_you_left_is_kept_for_your_return() -> TestResult {
     Ok(())
 }
 
-fn filter(text: &str) -> TestResult<linear_tui::api::IssueFilter> {
+fn filter(text: &str) -> TestResult<linatui::api::IssueFilter> {
     Ok(Query::parse(text)
         .map_err(|error| format!("{error:?}"))?
         .filter()
@@ -3816,7 +3816,7 @@ fn listed(app: &App) -> Vec<String> {
         .rows
         .iter()
         .filter_map(|row| match row {
-            linear_tui::tui::panels::Row::Issue(row) => Some(row.issue.identifier.clone()),
+            linatui::tui::panels::Row::Issue(row) => Some(row.issue.identifier.clone()),
             _ => None,
         })
         .collect()
@@ -3824,15 +3824,15 @@ fn listed(app: &App) -> Vec<String> {
 
 fn view_reply(grouping: GroupBy, ordering: Order) -> Message {
     let mut urgent = sample_issue("i2", "DAN-2");
-    urgent.priority = linear_tui::api::Priority::Urgent;
+    urgent.priority = linatui::api::Priority::Urgent;
 
     Message::FeedLoaded {
         request: FeedRequest::Refresh,
         feed: FeedPayload::View {
             id: ViewId::from_raw("v1"),
-            loaded: linear_tui::api::ViewPage {
+            loaded: linatui::api::ViewPage {
                 page: Page::single(vec![sample_issue("i1", "DAN-1"), urgent]),
-                preferences: linear_tui::api::ViewPreferences { grouping, ordering },
+                preferences: linatui::api::ViewPreferences { grouping, ordering },
             },
         },
     }
@@ -3859,7 +3859,7 @@ fn a_view_tab_starts_from_the_views_own_ordering_and_keeps_it_over_a_restart() -
 
     let restored = app.persisted_cache();
     let mut restarted = saved_view_app()?;
-    linear_tui::tui::update::restore_feeds(&mut restarted, restored);
+    linatui::tui::update::restore_feeds(&mut restarted, restored);
     assert_eq!(listed(&restarted), ["DAN-2", "DAN-1"]);
 
     apply_all(
@@ -3934,8 +3934,8 @@ fn a_feed_cut_short_on_disk_is_loaded_again_at_startup() -> TestResult {
         );
 
         let mut restarted = open()?;
-        linear_tui::tui::update::restore_feeds(&mut restarted, app.persisted_cache());
-        let commands = linear_tui::tui::update::initial_commands(&mut restarted);
+        linatui::tui::update::restore_feeds(&mut restarted, app.persisted_cache());
+        let commands = linatui::tui::update::initial_commands(&mut restarted);
 
         assert!(
             commands.iter().any(|command| matches!(
@@ -4030,16 +4030,16 @@ fn detail_app() -> App {
     app
 }
 
-fn saved_view(id: &str, name: &str) -> linear_tui::api::SavedView {
-    linear_tui::api::SavedView {
+fn saved_view(id: &str, name: &str) -> linatui::api::SavedView {
+    linatui::api::SavedView {
         id: ViewId::from_raw(id),
         name: name.into(),
         slug: format!("{id}slug"),
     }
 }
 
-fn sample_issue(id: &str, identifier: &str) -> linear_tui::api::IssueSummary {
-    linear_tui::api::IssueSummary {
+fn sample_issue(id: &str, identifier: &str) -> linatui::api::IssueSummary {
+    linatui::api::IssueSummary {
         title: Some("Title".into()),
         url: format!("https://linear.app/dans-donuts/issue/{identifier}"),
         branch_name: format!("dan/{}", identifier.to_lowercase()),
@@ -4048,39 +4048,39 @@ fn sample_issue(id: &str, identifier: &str) -> linear_tui::api::IssueSummary {
     }
 }
 
-fn sample_detail(id: &str, identifier: &str) -> linear_tui::api::IssueDetail {
-    linear_tui::api::IssueDetail {
+fn sample_detail(id: &str, identifier: &str) -> linatui::api::IssueDetail {
+    linatui::api::IssueDetail {
         id: IssueId::from_raw(id),
         identifier: identifier.into(),
         title: Some("Title".into()),
         description: Some("Body".into()),
         url: format!("https://linear.app/dans-donuts/issue/{identifier}"),
-        state: linear_tui::api::WorkflowState {
+        state: linatui::api::WorkflowState {
             name: "Todo".into(),
-            state_type: linear_tui::api::StateType::Unstarted,
+            state_type: linatui::api::StateType::Unstarted,
         },
-        priority: linear_tui::api::Priority::None,
+        priority: linatui::api::Priority::None,
         assignee: None,
         labels: vec![],
         comments: vec![],
         reactions: vec![],
         branch_name: format!("dan/{}", identifier.to_lowercase()),
         team_id: TeamId::from_raw("t_pizza"),
-        updated_at: linear_tui::api::Timestamp::default(),
+        updated_at: linatui::api::Timestamp::default(),
         parent: None,
         children: vec![],
         pull_requests: vec![],
     }
 }
 
-fn comment(id: &str, parent: Option<&str>, body: &str) -> linear_tui::api::Comment {
-    linear_tui::api::Comment {
+fn comment(id: &str, parent: Option<&str>, body: &str) -> linatui::api::Comment {
+    linatui::api::Comment {
         id: CommentId::from_raw(id),
         parent_id: parent.map(CommentId::from_raw),
         author: Some("dan".into()),
         is_mine: true,
         body: body.into(),
-        created_at: linear_tui::api::Timestamp::from("2026-07-16T09:00:00Z"),
+        created_at: linatui::api::Timestamp::from("2026-07-16T09:00:00Z"),
         reactions: vec![],
     }
 }
@@ -4417,9 +4417,9 @@ fn an_async_error_survives_an_unrelated_keystroke() -> TestResult {
     Ok(())
 }
 
-fn session(name: &str) -> linear_tui::api::Session {
-    linear_tui::api::Session {
-        user: linear_tui::api::User {
+fn session(name: &str) -> linatui::api::Session {
+    linatui::api::Session {
+        user: linatui::api::User {
             is_me: true,
             ..member(name)
         },
@@ -4428,8 +4428,8 @@ fn session(name: &str) -> linear_tui::api::Session {
     }
 }
 
-fn member(name: &str) -> linear_tui::api::User {
-    linear_tui::api::User {
+fn member(name: &str) -> linatui::api::User {
+    linatui::api::User {
         id: UserId::from_raw(format!("u_{name}")),
         name: name.into(),
         display_name: name.into(),
@@ -4438,11 +4438,11 @@ fn member(name: &str) -> linear_tui::api::User {
     }
 }
 
-fn state_option(id: &str, name: &str) -> linear_tui::api::StateOption {
-    linear_tui::api::StateOption {
+fn state_option(id: &str, name: &str) -> linatui::api::StateOption {
+    linatui::api::StateOption {
         id: StateId::from_raw(id),
         name: name.into(),
-        state_type: linear_tui::api::StateType::Completed,
+        state_type: linatui::api::StateType::Completed,
     }
 }
 

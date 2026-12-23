@@ -36,7 +36,7 @@ impl Platform {
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     pub fn host() -> Self {
-        compile_error!("linear-tui supports macOS and Linux only")
+        compile_error!("linatui supports macOS and Linux only")
     }
 
     #[cfg(test)]
@@ -52,10 +52,10 @@ impl Platform {
     #[cfg(test)]
     pub fn broken() -> Self {
         Self {
-            opener: "linear-tui-no-such-opener",
-            clipboard: "linear-tui-no-such-clipboard",
+            opener: "linatui-no-such-opener",
+            clipboard: "linatui-no-such-clipboard",
             clipboard_args: &[],
-            github: "linear-tui-no-such-gh",
+            github: "linatui-no-such-gh",
         }
     }
 

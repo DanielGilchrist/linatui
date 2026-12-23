@@ -4,20 +4,20 @@ mod support;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use home::{clock, open_home, settle_shown};
-use linear_tui::api::fixture::FixtureClient;
-use linear_tui::api::prelude::*;
-use linear_tui::api::{Credential, ImageUrl, TeamId};
-use linear_tui::api::{Label, LabelId, Rgb};
-use linear_tui::store::Account;
-use linear_tui::tui::app::{Activity, App};
-use linear_tui::tui::cache::Remote;
-use linear_tui::tui::feed::FeedRequest;
-use linear_tui::tui::message::{
+use linatui::api::fixture::FixtureClient;
+use linatui::api::prelude::*;
+use linatui::api::{Credential, ImageUrl, TeamId};
+use linatui::api::{Label, LabelId, Rgb};
+use linatui::store::Account;
+use linatui::tui::app::{Activity, App};
+use linatui::tui::cache::Remote;
+use linatui::tui::feed::FeedRequest;
+use linatui::tui::message::{
     Commands, Effect, EncodeImage, FailureTarget, ImageCommand, Message, RequestError,
 };
-use linear_tui::tui::render::image::EncodeFailure;
-use linear_tui::tui::update::{apply, handle_key};
-use linear_tui::tui::{render_styled_to_string, render_to_string};
+use linatui::tui::render::image::EncodeFailure;
+use linatui::tui::update::{apply, handle_key};
+use linatui::tui::{render_styled_to_string, render_to_string};
 use support::sign_in;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -55,7 +55,7 @@ fn settle(app: &mut App, width: u16, height: u16) -> TestResult<Settled> {
     let mut encodes = 0;
 
     for _ in 0..8 {
-        let requests = encode_requests(linear_tui::tui::images::after_render(app));
+        let requests = encode_requests(linatui::tui::images::after_render(app));
 
         if requests.is_empty() {
             return Ok(Settled { frame, encodes });
@@ -63,8 +63,7 @@ fn settle(app: &mut App, width: u16, height: u16) -> TestResult<Settled> {
 
         for EncodeImage { url, request } in requests {
             let size = request.size;
-            let encoded =
-                linear_tui::tui::render::image::encode(&request.source, size).map(Box::new);
+            let encoded = linatui::tui::render::image::encode(&request.source, size).map(Box::new);
             encodes += 1;
 
             apply(app, Message::ImageEncoded { url, size, encoded });
@@ -90,8 +89,7 @@ async fn deliver(app: &mut App, client: &FixtureClient, url: &ImageUrl) -> TestR
     app.workspace.begin_image(url, app.now);
 
     let bytes = client.image(url).await?;
-    let decoded =
-        linear_tui::tui::render::image::decode(&bytes).ok_or("the fixture png decodes")?;
+    let decoded = linatui::tui::render::image::decode(&bytes).ok_or("the fixture png decodes")?;
 
     apply(
         app,
@@ -130,7 +128,7 @@ async fn app_after(client: &FixtureClient, keys: &str) -> TestResult<App> {
 
     for c in keys.chars() {
         let pressed = handle_key(&mut app, key_event(c));
-        linear_tui::tui::run::settle(&mut app, client, pressed).await;
+        linatui::tui::run::settle(&mut app, client, pressed).await;
         settle_shown(&mut app, client).await;
     }
 
@@ -151,7 +149,7 @@ async fn a_refreshing_session_still_shows_an_error_in_the_footer() -> TestResult
     let client = FixtureClient::sample();
     let mut app = open_home(&client).await;
     app.session.begin_refresh(app.now);
-    app.ui.status = Some(linear_tui::tui::status::Status::Error(
+    app.ui.status = Some(linatui::tui::status::Status::Error(
         "linear returned http 500".into(),
     ));
 
@@ -775,8 +773,7 @@ async fn a_pending_encode_is_requested_once_across_frames() -> TestResult {
     deliver(&mut app, &client, &url).await?;
     expand_images(&mut app);
 
-    let requests =
-        |app: &mut App| encode_requests(linear_tui::tui::images::after_render(app)).len();
+    let requests = |app: &mut App| encode_requests(linatui::tui::images::after_render(app)).len();
 
     render_to_string(&mut app, 90, 24);
     assert_eq!(requests(&mut app), 1);
@@ -810,7 +807,7 @@ async fn a_failed_encode_shows_an_error_and_stops_asking() -> TestResult {
     expand_images(&mut app);
 
     render_to_string(&mut app, 90, 24);
-    let size = encode_requests(linear_tui::tui::images::after_render(&mut app))
+    let size = encode_requests(linatui::tui::images::after_render(&mut app))
         .first()
         .map(|job| job.request.size)
         .ok_or("an encode request")?;
@@ -836,7 +833,7 @@ async fn a_failed_encode_shows_an_error_and_stops_asking() -> TestResult {
         "a failed encode must not spin forever"
     );
     assert!(
-        linear_tui::tui::images::after_render(&mut app).is_empty(),
+        linatui::tui::images::after_render(&mut app).is_empty(),
         "a failed size is not retried every frame"
     );
 
@@ -937,7 +934,7 @@ fn several_accounts() -> App {
     app.session.upsert_account(Account {
         workspace_key: "pallet-lab".into(),
         org_name: "Pallet Lab".into(),
-        credential: Credential::OAuth(linear_tui::api::OAuthToken::new("token".into(), None, None)),
+        credential: Credential::OAuth(linatui::api::OAuthToken::new("token".into(), None, None)),
     });
     app.session.add_command_line_account(Account {
         workspace_key: "team-rocket".into(),
@@ -955,7 +952,7 @@ fn reject(app: &mut App) {
         Message::Failed {
             target: FailureTarget::Session,
             error: RequestError::Unauthorised(
-                linear_tui::tui::problems::Report::new("Linear rejected the key in $SILPH_API_KEY")
+                linatui::tui::problems::Report::new("Linear rejected the key in $SILPH_API_KEY")
                     .with_detail("HTTP 401\n\n{\n  \"errors\": [\n    {\n      \"message\": \"Authentication required, not authenticated\"\n    }\n  ]\n}"),
             ),
         },
@@ -981,7 +978,7 @@ fn workspaces_overlay_marks_an_open_workspace_removed_elsewhere() {
     press_key(&mut app, 'd');
     assert_eq!(
         app.ui.status,
-        Some(linear_tui::tui::status::Status::AlreadyRemoved)
+        Some(linatui::tui::status::Status::AlreadyRemoved)
     );
 }
 
@@ -1039,7 +1036,7 @@ fn problems_overlay_when_nothing_went_wrong() {
 
 #[test]
 fn workspaces_overlay_shows_each_accounts_checked_status() {
-    use linear_tui::tui::accounts::CheckOutcome;
+    use linatui::tui::accounts::CheckOutcome;
 
     let mut app = several_accounts();
     app.session.upsert_account(Account {
@@ -1062,7 +1059,7 @@ fn workspaces_overlay_shows_each_accounts_checked_status() {
         ),
         (
             "pallet-lab",
-            Credential::OAuth(linear_tui::api::OAuthToken::new("token".into(), None, None)),
+            Credential::OAuth(linatui::api::OAuthToken::new("token".into(), None, None)),
             CheckOutcome::Unreachable,
         ),
     ];

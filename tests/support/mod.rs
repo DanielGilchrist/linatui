@@ -1,6 +1,6 @@
-use linear_tui::api::Credential;
-use linear_tui::store::Account;
-use linear_tui::tui::app::App;
+use linatui::api::Credential;
+use linatui::store::Account;
+use linatui::tui::app::App;
 
 pub fn sign_in(app: &mut App) {
     app.session.upsert_account(Account {

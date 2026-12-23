@@ -1,8 +1,8 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use linear_tui::tui::action::{
+use linatui::tui::action::{
     is_quit, Action, ConfirmInput, PickerInput, EDIT_GROUP, GO_GROUP, VIEW_GROUP,
 };
-use linear_tui::tui::focus::{Face, Focus};
+use linatui::tui::focus::{Face, Focus};
 
 const EVERYWHERE: [Focus; 3] = [
     Focus::List,

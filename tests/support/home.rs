@@ -1,8 +1,8 @@
-use linear_tui::api::fixture::FixtureClient;
-use linear_tui::api::Timestamp;
-use linear_tui::tui::app::App;
-use linear_tui::tui::run::settle;
-use linear_tui::tui::update::{initial_commands, show_current};
+use linatui::api::fixture::FixtureClient;
+use linatui::api::Timestamp;
+use linatui::tui::app::App;
+use linatui::tui::run::settle;
+use linatui::tui::update::{initial_commands, show_current};
 
 use crate::support::sign_in;
 

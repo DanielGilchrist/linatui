@@ -7,29 +7,29 @@ mod support;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use home::{clock, open_home, settle_shown};
 use items::{base_issue, base_notification};
-use linear_tui::api::fixture::FixtureClient;
-use linear_tui::api::PullRequestState;
-use linear_tui::api::{
+use linatui::api::fixture::FixtureClient;
+use linatui::api::PullRequestState;
+use linatui::api::{
     Credential, Cursor, IssueId, IssueRef, IssueSummary, NotificationId, NotificationItem,
     OAuthToken, Page, ParentIssue, Priority, SortBy, StateType, Timestamp, WorkflowState,
 };
-use linear_tui::github::{Checks, PullAddress, PullDetails, PullFailure};
-use linear_tui::store::Account;
-use linear_tui::tui::action::{Action, Entry, GO_GROUP};
-use linear_tui::tui::app::App;
-use linear_tui::tui::feed::FeedRequest;
-use linear_tui::tui::focus::{Direction, Face, Focus, Reveal};
-use linear_tui::tui::message::{
+use linatui::github::{Checks, PullAddress, PullDetails, PullFailure};
+use linatui::store::Account;
+use linatui::tui::action::{Action, Entry, GO_GROUP};
+use linatui::tui::app::App;
+use linatui::tui::feed::FeedRequest;
+use linatui::tui::focus::{Direction, Face, Focus, Reveal};
+use linatui::tui::message::{
     ApiCommand, Commands, Effect, FailureTarget, FeedPayload, ImageCommand, Message,
     PlatformCommand, RequestError, StoreCommand,
 };
-use linear_tui::tui::overlay::{Help, Overlay};
-use linear_tui::tui::panels::{arrivals, unseen, Memory, Panels, RowKey, Setup, Source};
-use linear_tui::tui::related::Relative;
-use linear_tui::tui::render_to_string;
-use linear_tui::tui::run::settle;
-use linear_tui::tui::status::Status;
-use linear_tui::tui::update::{apply, handle_key, reconnect, tick};
+use linatui::tui::overlay::{Help, Overlay};
+use linatui::tui::panels::{arrivals, unseen, Memory, Panels, RowKey, Setup, Source};
+use linatui::tui::related::Relative;
+use linatui::tui::render_to_string;
+use linatui::tui::run::settle;
+use linatui::tui::status::Status;
+use linatui::tui::update::{apply, handle_key, reconnect, tick};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -72,7 +72,7 @@ impl Driver {
             };
             let pressed = handle_key(&mut self.app, KeyEvent::new(code, KeyModifiers::NONE));
 
-            let mut remaining = linear_tui::tui::message::Effects::default();
+            let mut remaining = linatui::tui::message::Effects::default();
             if let Commands::Effects(effects) = pressed {
                 for effect in effects {
                     match effect {
