@@ -2624,7 +2624,8 @@ fn o_opens_url_from_highlighted_issue() -> TestResult {
     let commands = handle_key(&mut app, press(KeyCode::Char('o')))?;
 
     match commands {
-        Some(Effect::Platform(PlatformCommand::OpenUrl(url))) if url.contains("DAN2-7") => {}
+        Some(Effect::Platform(PlatformCommand::OpenUrl(url)))
+            if url.as_str().contains("DAN2-7") => {}
         other => return Err(format!("expected OpenUrl, got {other:?}").into()),
     }
 

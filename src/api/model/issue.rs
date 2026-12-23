@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use super::id::{CommentId, IssueId, LabelId, ReactionId, StateId, TeamId};
 use super::scalar::{Priority, Rgb, StateType, Timestamp};
 use super::user::User;
+use super::web_url::WebUrl;
 
 pub fn display_title(title: Option<&str>) -> &str {
     title.unwrap_or("Untitled")
@@ -52,7 +53,7 @@ pub enum PullRequestState {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PullRequest {
     pub title: String,
-    pub url: String,
+    pub url: WebUrl,
     #[serde(default)]
     pub state: Option<PullRequestState>,
     #[serde(default)]
@@ -65,12 +66,11 @@ pub struct PullRequest {
 
 impl PullRequest {
     pub fn on_github(&self) -> Option<PullAddress> {
-        PullAddress::parse(&self.url)
+        PullAddress::parse(self.url.as_str())
     }
 
     pub fn repository(&self) -> Option<&str> {
-        let (_, address) = self.url.split_once("://")?;
-        let (_, path) = address.split_once('/')?;
+        let path = self.url.path().trim_start_matches('/');
 
         ["/pull/", "/-/merge_requests/", "/merge_requests/"]
             .into_iter()
@@ -81,7 +81,7 @@ impl PullRequest {
     pub fn name(&self) -> String {
         ["/pull/", "/merge_requests/"]
             .into_iter()
-            .find_map(|marker| self.url.split_once(marker))
+            .find_map(|marker| self.url.path().split_once(marker))
             .map(|(_, rest)| rest.chars().take_while(char::is_ascii_digit).collect())
             .filter(|number: &String| !number.is_empty())
             .map_or_else(|| "pull request".to_string(), |number| format!("#{number}"))

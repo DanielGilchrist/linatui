@@ -1839,7 +1839,7 @@ fn opened_urls(app: &mut App, key: KeyCode) -> Vec<String> {
         Commands::Effects(effects) => effects
             .into_iter()
             .filter_map(|effect| match effect {
-                Effect::Platform(PlatformCommand::OpenUrl(url)) => Some(url),
+                Effect::Platform(PlatformCommand::OpenUrl(url)) => Some(url.to_string()),
                 _ => None,
             })
             .collect(),

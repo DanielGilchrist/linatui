@@ -1,4 +1,4 @@
-use crate::api::{IssueDetail, IssueId, IssueSummary, PullRequest, PullRequestState};
+use crate::api::{IssueDetail, IssueId, IssueSummary, PullRequest, PullRequestState, WebUrl};
 use crate::tui::app::Spot;
 use crate::tui::workspace::WorkspaceData;
 
@@ -40,10 +40,10 @@ impl<'a> Relative<'a> {
         }
     }
 
-    pub fn url(self) -> &'a str {
+    pub fn url(self) -> Option<WebUrl> {
         match self {
-            Relative::Ticket(issue) => &issue.url,
-            Relative::Pull(pull) | Relative::Description(pull) => &pull.url,
+            Relative::Ticket(issue) => WebUrl::parse(&issue.url),
+            Relative::Pull(pull) | Relative::Description(pull) => Some(pull.url.clone()),
         }
     }
 }

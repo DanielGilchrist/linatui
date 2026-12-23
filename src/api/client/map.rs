@@ -1,7 +1,7 @@
 use crate::api::model::{
     describe_notification, Comment, CommentId, GroupBy, IssueDetail, IssueSummary, Label,
     NotificationItem, Order, OrderDirection, ParentIssue, Priority, PullRequest, PullRequestState,
-    Reaction, Rgb, SavedView, StateOption, StateType, Team, User, UserId, ViewPreferences,
+    Reaction, Rgb, SavedView, StateOption, StateType, Team, User, UserId, ViewPreferences, WebUrl,
     WorkflowState,
 };
 use crate::api::queries::notifications::Notification;
@@ -91,7 +91,8 @@ impl From<search::IssueSearchResult> for IssueSummary {
 }
 
 fn pull_request(attachment: issue::Attachment) -> Option<PullRequest> {
-    let is_pull = attachment.url.contains("/pull/") || attachment.url.contains("/merge_requests/");
+    let url = WebUrl::parse(&attachment.url)?;
+    let is_pull = url.path().contains("/pull/") || url.path().contains("/merge_requests/");
 
     is_pull.then(|| {
         let field = |name| attachment.metadata.0.get(name);
@@ -107,7 +108,7 @@ fn pull_request(attachment: issue::Attachment) -> Option<PullRequest> {
 
         PullRequest {
             title: attachment.title,
-            url: attachment.url,
+            url,
             state,
             subtitle: attachment.subtitle.filter(|text| !text.is_empty()),
             linked_at: Some(attachment.created_at.0.into()),
@@ -328,6 +329,28 @@ impl From<team_options::WorkflowState> for StateOption {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::queries::scalars::{DateTime, JsonObject};
+
+    #[test]
+    fn only_a_pull_request_on_the_web_is_listed() {
+        let now = || DateTime("2026-07-17T01:00:00.000Z".into());
+        let listed = |url: &str| {
+            pull_request(issue::Attachment {
+                title: "Replace the flue damper".into(),
+                subtitle: None,
+                url: url.into(),
+                created_at: now(),
+                updated_at: now(),
+                metadata: JsonObject(serde_json::Value::Null),
+            })
+            .is_some()
+        };
+
+        assert!(listed("https://github.com/dans-donuts/oven/pull/7"));
+        assert!(!listed("file:///Applications/Calculator.app/pull/7"));
+        assert!(!listed("/Applications/Calculator.app/pull/7"));
+        assert!(!listed("https://example.com/?next=/pull/7"));
+    }
 
     #[test]
     fn a_views_ordering_direction_is_read_from_its_preferences() {

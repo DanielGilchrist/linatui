@@ -13,7 +13,7 @@ pub(crate) fn clear_recent(app: &mut App) {
 
 pub(crate) fn open_in_browser(app: &App) -> Effects {
     app.target_url()
-        .map(|url| Effect::Platform(PlatformCommand::OpenUrl(url.to_string())))
+        .map(|url| Effect::Platform(PlatformCommand::OpenUrl(url)))
         .into()
 }
 

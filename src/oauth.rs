@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::api::{Credential, OAuthToken};
+use crate::api::{Credential, OAuthToken, WebUrl};
 use crate::tui::platform::Platform;
 
 const CLIENT_ID: &str = "bc22accf2f8a13d57c8096ce8f332926";
@@ -36,9 +36,8 @@ pub async fn login(platform: Platform) -> Result<Credential> {
     let verifier = random_token(32)?;
     let state = random_token(16)?;
     let url = authorize_url(&code_challenge(&verifier), &state)?;
-    let opener = url.clone();
 
-    tokio::task::spawn_blocking(move || platform.open_url(&opener))
+    tokio::task::spawn_blocking(move || platform.open_url(&url))
         .await
         .context("failed to open the browser")??;
 
@@ -82,7 +81,7 @@ pub async fn refresh(refresh_token: &str) -> Result<OAuthToken> {
         .context("timed out refreshing the session")?
 }
 
-fn authorize_url(challenge: &str, state: &str) -> Result<String> {
+fn authorize_url(challenge: &str, state: &str) -> Result<WebUrl> {
     let url = reqwest::Url::parse_with_params(
         AUTHORIZE_ENDPOINT,
         &[
@@ -96,7 +95,7 @@ fn authorize_url(challenge: &str, state: &str) -> Result<String> {
         ],
     )?;
 
-    Ok(url.to_string())
+    WebUrl::from_url(url).context("the sign-in address is not a web address")
 }
 
 async fn await_code(listener: &TcpListener, expected_state: &str) -> Result<String> {

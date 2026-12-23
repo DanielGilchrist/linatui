@@ -3,6 +3,8 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result};
 
+use crate::api::WebUrl;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Platform {
     opener: &'static str,
@@ -77,9 +79,9 @@ impl Platform {
         Ok(())
     }
 
-    pub fn open_url(&self, url: &str) -> Result<()> {
+    pub fn open_url(&self, url: &WebUrl) -> Result<()> {
         Command::new(self.opener)
-            .arg(url)
+            .arg(url.as_str())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

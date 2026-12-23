@@ -11,11 +11,11 @@ use super::render::{Drawn, DrawnConversation, Fits, Pane};
 use super::spinner::Spinner;
 use super::status::Status;
 use super::workspace::WorkspaceData;
-use crate::api::PullRequest;
 use crate::api::{
     Comment, CommentId, IssueDetail, IssueId, IssueSummary, NotificationItem, Page, TeamId,
     Timestamp,
 };
+use crate::api::{PullRequest, WebUrl};
 use crate::github::PullAddress;
 use crate::non_empty::NonEmpty;
 use crate::store::PersistedCache;
@@ -89,8 +89,8 @@ pub struct Reading {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Spot {
     Ticket(IssueId),
-    Pull(String),
-    Description(String),
+    Pull(WebUrl),
+    Description(WebUrl),
     Comment(CommentId),
 }
 
@@ -904,10 +904,10 @@ impl App {
         }
     }
 
-    pub fn target_url(&self) -> Option<&str> {
+    pub fn target_url(&self) -> Option<WebUrl> {
         match self.highlighted() {
-            Some(relative) => Some(relative.url()),
-            None => self.selected_issue().map(|issue| issue.url.as_str()),
+            Some(relative) => relative.url(),
+            None => WebUrl::parse(&self.selected_issue()?.url),
         }
     }
 

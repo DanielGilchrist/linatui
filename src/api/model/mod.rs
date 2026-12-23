@@ -11,6 +11,7 @@ mod request;
 mod scalar;
 mod team;
 mod user;
+mod web_url;
 
 pub use credential::*;
 pub use custom_view::*;
@@ -25,3 +26,4 @@ pub use request::*;
 pub use scalar::*;
 pub use team::*;
 pub use user::*;
+pub use web_url::*;

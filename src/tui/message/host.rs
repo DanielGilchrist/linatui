@@ -1,4 +1,4 @@
-use crate::api::{Credential, IssueSummary};
+use crate::api::{Credential, IssueSummary, WebUrl};
 use crate::store::{Account, PersistedCache};
 use crate::tui::accounts::AddedBy;
 use crate::tui::panels::Setup;
@@ -14,7 +14,7 @@ pub enum StoreCommand {
 
 #[derive(Debug, Clone)]
 pub enum PlatformCommand {
-    OpenUrl(String),
+    OpenUrl(WebUrl),
     CopyToClipboard(String),
 }
 

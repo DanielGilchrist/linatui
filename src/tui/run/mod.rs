@@ -633,6 +633,7 @@ mod tests {
     use super::*;
     use crate::api::fixture::FixtureClient;
     use crate::api::Page;
+    use crate::api::WebUrl;
     use crate::store::{Account, KeptLogin, KeptLogins, Standing};
     use crate::tui::accounts::{AccountOrigin, CheckOutcome};
     use crate::tui::feed::{Feed, FeedKey};
@@ -772,7 +773,9 @@ mod tests {
 
         run_effect(
             &mut rt,
-            Effect::Platform(PlatformCommand::OpenUrl("https://example.com".into())),
+            Effect::Platform(PlatformCommand::OpenUrl(
+                WebUrl::parse("https://example.com").ok_or("an address")?,
+            )),
         );
 
         tokio::time::sleep(Duration::from_millis(50)).await;
