@@ -1,8 +1,8 @@
 use crate::api::model::{
     describe_notification, Comment, CommentId, GroupBy, IssueDetail, IssueSummary, Label,
     NotificationItem, Order, OrderDirection, ParentIssue, Priority, PullRequest, PullRequestState,
-    Reaction, Rgb, SavedView, StateOption, StateType, SubIssue, Team, User, UserId,
-    ViewPreferences, WorkflowState,
+    Reaction, Rgb, SavedView, StateOption, StateType, Team, User, UserId, ViewPreferences,
+    WorkflowState,
 };
 use crate::api::queries::notifications::Notification;
 use crate::api::queries::{
@@ -90,19 +90,6 @@ impl From<search::IssueSearchResult> for IssueSummary {
     }
 }
 
-impl From<issue::ChildIssue> for SubIssue {
-    fn from(issue: issue::ChildIssue) -> Self {
-        Self {
-            id: issue.id.into(),
-            identifier: issue.identifier,
-            title: issue.title,
-            state: issue.state.into(),
-            priority: Priority::from(issue.priority as u8),
-            assignee: issue.assignee.map(User::from),
-        }
-    }
-}
-
 fn pull_request(attachment: issue::Attachment) -> Option<PullRequest> {
     let is_pull = attachment.url.contains("/pull/") || attachment.url.contains("/merge_requests/");
 
@@ -122,6 +109,9 @@ fn pull_request(attachment: issue::Attachment) -> Option<PullRequest> {
             title: attachment.title,
             url: attachment.url,
             state,
+            subtitle: attachment.subtitle.filter(|text| !text.is_empty()),
+            linked_at: Some(attachment.created_at.0.into()),
+            updated_at: Some(attachment.updated_at.0.into()),
         }
     })
 }
@@ -163,12 +153,12 @@ impl From<issue::Issue> for IssueDetail {
             branch_name: issue.branch_name,
             team_id: issue.team.id.into(),
             updated_at: issue.updated_at.0.into(),
-            parent: issue.parent.map(ParentIssue::from),
+            parent: issue.parent.map(IssueSummary::from),
             children: issue
                 .children
                 .nodes
                 .into_iter()
-                .map(SubIssue::from)
+                .map(IssueSummary::from)
                 .collect(),
             pull_requests: issue
                 .attachments

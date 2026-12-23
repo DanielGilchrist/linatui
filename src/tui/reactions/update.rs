@@ -27,6 +27,7 @@ pub(crate) fn open_reactions(app: &mut App) -> Effects {
                 )
             })
         }
+        Focus::Related => None,
         Focus::List | Focus::Main(Face::Ticket) => Some((
             ReactionTarget::Issue(detail.id.clone()),
             detail.reactions.clone(),

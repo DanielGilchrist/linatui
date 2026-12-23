@@ -2,9 +2,10 @@ use crate::api::{
     Credential, IssueDetail, IssueSummary, Label, NotificationItem, NotificationTarget, Page,
     Session, StateOption, TeamId, User,
 };
+use crate::github::{PullAddress, PullDetails, PullFailure};
 use crate::store::Account;
 use crate::tui::accounts::{self, AddedBy, AuthState, CheckOutcome};
-use crate::tui::app::{App, Viewpoint};
+use crate::tui::app::{App, Spot, Viewpoint};
 use crate::tui::cache::Stale;
 use crate::tui::comments;
 use crate::tui::feed::{access_visible, FeedRequest};
@@ -14,6 +15,7 @@ use crate::tui::message::{
     ApiCommand, Commands, Effect, Effects, FailureTarget, Message, RequestError, RuntimeCommand,
 };
 use crate::tui::problems::{self, Remedy, Report};
+use crate::tui::related::Relative;
 use crate::tui::status::Status;
 use crate::tui::{feed, images, issue_edit};
 
@@ -53,6 +55,10 @@ enum Transition {
     DetailLoaded {
         detail: Box<IssueDetail>,
         reveal: Reveal,
+    },
+    PullRequestLoaded {
+        address: PullAddress,
+        outcome: Result<Box<PullDetails>, PullFailure>,
     },
     RecentLoaded(Vec<IssueSummary>),
     RecentCleared,
@@ -127,6 +133,9 @@ fn reduce(msg: Message) -> Transition {
             Transition::ImageEncoded { url, size, encoded }
         }
         Message::DetailLoaded { detail, reveal } => Transition::DetailLoaded { detail, reveal },
+        Message::PullRequestLoaded { address, outcome } => {
+            Transition::PullRequestLoaded { address, outcome }
+        }
         Message::RecentLoaded(issues) => Transition::RecentLoaded(issues),
         Message::RecentCleared => Transition::RecentCleared,
         Message::StatesLoaded { team_id, states } => Transition::StatesLoaded { team_id, states },
@@ -224,6 +233,11 @@ fn commit(app: &mut App, transition: Transition) -> Commands {
         }
         Transition::DetailLoaded { detail, reveal } => {
             commit_detail(app, *detail, reveal);
+            Commands::default()
+        }
+        Transition::PullRequestLoaded { address, outcome } => {
+            app.workspace
+                .settle_pull(&address, outcome.map(|details| *details), app.now);
             Commands::default()
         }
         Transition::RecentLoaded(issues) => {
@@ -335,10 +349,24 @@ fn is_active_workspace(app: &App, workspace_key: &str) -> bool {
 }
 
 fn reload_detail(app: &mut App, id: crate::api::IssueId, reveal: Reveal) -> Effects {
-    app.workspace.forget_detail(&id);
+    app.workspace.outdate_detail(&id);
 
     if app.workspace.shown() != Some(&id) {
-        return Effects::default();
+        let is_related = app.related().is_some_and(|related| {
+            related
+                .iter()
+                .filter_map(Relative::ticket)
+                .any(|issue| issue.id == id)
+        });
+
+        return is_related
+            .then(|| {
+                Effect::Api(ApiCommand::LoadDetail {
+                    target: id.into(),
+                    reveal,
+                })
+            })
+            .into();
     }
 
     app.workspace
@@ -349,7 +377,7 @@ fn reload_detail(app: &mut App, id: crate::api::IssueId, reveal: Reveal) -> Effe
 
 fn commit_detail(app: &mut App, detail: IssueDetail, reveal: Reveal) {
     let newest = comments::newest_comment(&detail).cloned();
-    let spot = app.comment_spot();
+    let near = app.whereabouts().near;
 
     if !app.workspace.set_detail(detail, app.now) {
         return;
@@ -359,14 +387,12 @@ fn commit_detail(app: &mut App, detail: IssueDetail, reveal: Reveal) {
     app.clear_transient_status();
 
     if reveal == Reveal::NewestComment {
-        app.ui.reading.comment = newest;
-        app.ui.reading.conversation = Viewpoint::Revealing { near: spot.near };
+        app.ui.reading.spot = newest.map(Spot::Comment);
+        app.ui.reading.conversation = Viewpoint::Revealing { near };
 
         if app.focus() == Focus::Main(Face::Ticket) {
             app.enter_main(Face::Conversation);
         }
-    } else {
-        app.keep_comment_spot(spot);
     }
 }
 

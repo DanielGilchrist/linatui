@@ -18,7 +18,10 @@ pub struct PriorityInput {
 #[derive(Debug, Clone, InputObject)]
 #[cynic(schema_path = "schema.graphql", graphql_type = "IssueUpdateInput")]
 pub struct LabelsInput {
-    pub label_ids: Vec<String>,
+    #[cynic(skip_serializing_if = "Option::is_none")]
+    pub added_label_ids: Option<Vec<String>>,
+    #[cynic(skip_serializing_if = "Option::is_none")]
+    pub removed_label_ids: Option<Vec<String>>,
 }
 
 // No `skip_serializing_if`: `None` serialises as explicit `null`, which unassigns.

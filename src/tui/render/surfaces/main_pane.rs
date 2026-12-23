@@ -3,6 +3,7 @@ use std::num::NonZeroU16;
 
 use ratatui::{
     layout::{Constraint, Layout, Rect},
+    style::Style,
     text::{Line, Span},
     Frame,
 };
@@ -15,24 +16,33 @@ use super::super::{DrawnConversation, Pane};
 use super::padded_block;
 use crate::api::{
     CommentId, IssueDetail, IssueSummary, NotificationItem, PullRequest, PullRequestState,
-    SubIssue, ThreadedComment, User,
+    ThreadedComment, Timestamp, User,
 };
+use crate::github::{Checks, PullDetails};
 use crate::tui::action::Action;
-use crate::tui::app::App;
-use crate::tui::cache::CacheStatus;
+use crate::tui::app::{App, Crumb};
+use crate::tui::cache::{CacheStatus, Remote};
 use crate::tui::focus::{Face, Focus};
 use crate::tui::markdown::Rendered;
 use crate::tui::panels::Source;
+use crate::tui::related::{Position, Related, Relative};
+use crate::tui::workspace::LoadedPull;
 
 const SIDE_BY_SIDE: u16 = 116;
 const READABLE: usize = 110;
 const BAR_ROOM: usize = 60;
+const SUMMARY_BAR: usize = 20;
+const LONGEST_ROOT: usize = 20;
+const WORTHWHILE_TITLE: usize = 16;
+const CRUMB: &str = " › ";
+const PULL_INDENT: &str = "    ";
 
 struct Subject<'a> {
     issue: Option<&'a IssueSummary>,
     note: Option<&'a NotificationItem>,
     detail: Option<&'a IssueDetail>,
     status: CacheStatus,
+    has_related: bool,
 }
 
 impl<'a> Subject<'a> {
@@ -42,6 +52,7 @@ impl<'a> Subject<'a> {
             note: app.selected_notification(),
             detail: app.open_detail(),
             status: app.workspace.detail().status(),
+            has_related: app.related().is_some_and(|related| !related.is_empty()),
         }
     }
 
@@ -56,13 +67,7 @@ impl<'a> Subject<'a> {
     }
 
     fn fills_two_panes(&self) -> bool {
-        self.note.is_some()
-            || self.waiting()
-            || self.detail.is_some_and(|detail| {
-                !detail.comments.is_empty()
-                    || !detail.children.is_empty()
-                    || !detail.pull_requests.is_empty()
-            })
+        self.note.is_some() || self.waiting() || self.has_related || self.comments() > 0
     }
 
     fn title(&self, app: &App) -> String {
@@ -78,7 +83,7 @@ impl<'a> Subject<'a> {
             self.title(app)
         } else if self.waiting() {
             "Conversation".into()
-        } else if self.comments() > 0 || !split || self.note.is_some() {
+        } else if self.comments() > 0 || self.note.is_some() || !(split || self.has_related) {
             format!("Conversation {}", self.comments())
         } else {
             "Related".into()
@@ -86,7 +91,38 @@ impl<'a> Subject<'a> {
     }
 }
 
-pub fn render(app: &mut App, frame: &mut Frame, area: Rect) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    Docked,
+    Floating,
+}
+
+impl Setting {
+    fn beside(self, ticket: Rect, conversation: Rect) -> Rect {
+        match self {
+            Setting::Docked => conversation,
+            Setting::Floating => Rect {
+                x: ticket.right().saturating_sub(1),
+                width: conversation.width + 1,
+                ..conversation
+            },
+        }
+    }
+
+    fn on_border(self, mut line: Line<'static>) -> Line<'static> {
+        match self {
+            Setting::Docked => {}
+            Setting::Floating => {
+                line.spans.insert(0, Span::raw(" "));
+                line.spans.push(Span::raw(" "));
+            }
+        }
+
+        line
+    }
+}
+
+pub fn render(app: &mut App, frame: &mut Frame, area: Rect, setting: Setting) {
     let subject = Subject::of(app);
     let split = area.width >= SIDE_BY_SIDE && subject.fills_two_panes();
     let panes: Vec<(Face, Rect)> = if split {
@@ -94,7 +130,10 @@ pub fn render(app: &mut App, frame: &mut Frame, area: Rect) {
             Layout::horizontal([Constraint::Percentage(56), Constraint::Percentage(44)])
                 .areas(area);
 
-        vec![(Face::Ticket, ticket), (Face::Conversation, conversation)]
+        vec![
+            (Face::Ticket, ticket),
+            (Face::Conversation, setting.beside(ticket, conversation)),
+        ]
     } else {
         vec![(app.facing(), area)]
     };
@@ -104,7 +143,7 @@ pub fn render(app: &mut App, frame: &mut Frame, area: Rect) {
         conversation: subject.conversation_title(app, split),
     };
 
-    let pages: Vec<(Face, Rect, Page)> = panes
+    let mut pages: Vec<(Face, Rect, Page)> = panes
         .into_iter()
         .map(|(face, rect)| {
             let wide = usize::from(rect.width.saturating_sub(4)).min(READABLE);
@@ -122,7 +161,7 @@ pub fn render(app: &mut App, frame: &mut Frame, area: Rect) {
             };
 
             let page = match face {
-                Face::Ticket => writer.ticket(wide),
+                Face::Ticket => writer.description(wide),
                 Face::Conversation => writer.conversation(wide),
             };
 
@@ -130,9 +169,26 @@ pub fn render(app: &mut App, frame: &mut Frame, area: Rect) {
         })
         .collect();
 
+    let shared_edge = pages
+        .iter()
+        .find(|(face, ..)| split && setting == Setting::Floating && *face == Face::Conversation)
+        .map(|&(_, rect, _)| rect);
+    let focused = app.focus().face();
+    pages.sort_by_key(|(face, ..)| focused == Some(*face));
+
+    let look = Look {
+        split,
+        setting,
+        titles,
+    };
+
     for (face, rect, page) in pages {
         measure(app, face, rect, &page);
-        draw_pane(app, frame, face, rect, &page, split, &titles);
+        draw_pane(app, frame, face, rect, &page, &look);
+    }
+
+    if let Some(conversation) = shared_edge {
+        draw_junctions(frame, conversation);
     }
 }
 
@@ -151,10 +207,16 @@ fn measure(app: &mut App, face: Face, rect: Rect, page: &Page) {
         Face::Conversation => {
             app.ui.drawn.conversation = Some(DrawnConversation {
                 pane,
-                comments: page.comments.clone(),
+                spots: page.spots.clone(),
             });
         }
     }
+}
+
+struct Look {
+    split: bool,
+    setting: Setting,
+    titles: Titles,
 }
 
 struct Titles {
@@ -177,6 +239,7 @@ fn pane_title(
     split: bool,
     titles: &Titles,
     reachable: bool,
+    room: usize,
 ) -> Line<'static> {
     let shown = if split || !reachable {
         vec![face]
@@ -184,19 +247,22 @@ fn pane_title(
         vec![Face::Ticket, Face::Conversation]
     };
     let mut spans = Vec::new();
+    let mut crumbs_at = 0;
 
-    for name in shown {
+    for name in &shown {
+        let name = *name;
+
         if !spans.is_empty() {
             spans.push(Span::styled(" │ ", theme::dim()));
         }
 
         let way_in = match app.focus() {
             _ if !reachable => None,
-            Focus::Main(open) if open == name => None,
+            focus if focus.face() == Some(name) => None,
             Focus::List if name == Face::Ticket => Action::EnterMain.keys(app.focus()),
-            Focus::Main(_) | Focus::List => Action::SwapFace.keys(app.focus()),
+            Focus::Main(_) | Focus::Related | Focus::List => Action::SwapFace.keys(app.focus()),
         };
-        let style = if app.focus() == Focus::Main(name) {
+        let style = if app.focus().face() == Some(name) {
             Emphasis::Focused.title()
         } else if name == face {
             theme::TITLE
@@ -205,50 +271,233 @@ fn pane_title(
         };
 
         spans.extend(way_in.map(|key| theme::key(format!("{key} "))));
+
+        if name == Face::Ticket {
+            crumbs_at = spans.len();
+        }
+
         spans.push(Span::styled(titles.of(name).to_string(), style));
+
+        if name == Face::Ticket {
+            spans.extend(place_among_siblings(app));
+        }
+    }
+
+    if shown.contains(&Face::Ticket) {
+        let taken: usize = spans.iter().map(Span::width).sum();
+        let crumbs = crumb_trail(app, room.saturating_sub(taken));
+        spans.splice(crumbs_at..crumbs_at, crumbs);
     }
 
     Line::from(spans)
 }
 
-fn draw_pane(
-    app: &mut App,
-    frame: &mut Frame,
-    face: Face,
-    rect: Rect,
-    page: &Page,
-    split: bool,
-    titles: &Titles,
-) {
-    let focused = app.focus() == Focus::Main(face);
+fn crumb_trail(app: &App, room: usize) -> Vec<Span<'static>> {
+    let Some(crumbs) = app.crumbs() else {
+        return Vec::new();
+    };
+    let step = |crumb: &Crumb| (crumb.issue.identifier.clone(), crumb.then.joint());
+    let mut named: Vec<_> = crumbs.iter().map(step).collect();
+    let Some(previous) = named.pop() else {
+        return Vec::new();
+    };
+    let counted = match named.len() {
+        0 | 1 => named.clone(),
+        more => vec![(format!("{more} more"), CRUMB)],
+    };
+    let root = (
+        fit(&app.workspace.title_of(app.here()), LONGEST_ROOT),
+        CRUMB,
+    );
+    let with_root =
+        |steps: &[(String, &'static str)]| [std::slice::from_ref(&root), steps].concat();
+
+    let fitting = [with_root(&named), with_root(&counted), counted, Vec::new()]
+        .into_iter()
+        .find_map(|steps| {
+            let taken: usize = steps
+                .iter()
+                .chain([&previous])
+                .map(|(name, joint)| width(name) + width(joint))
+                .sum();
+
+            room.checked_sub(taken).map(|spare| (steps, spare))
+        });
+    let Some((steps, spare)) = fitting else {
+        return Vec::new();
+    };
+    let (name, joint) = previous;
+    let title = app
+        .previous_ticket()
+        .and_then(|issue| issue.title.as_deref())
+        .filter(|_| spare >= WORTHWHILE_TITLE)
+        .map(|title| format!(" {}", fit(title, spare - 1)));
+
+    steps
+        .into_iter()
+        .flat_map(|(name, joint)| [Span::styled(name, theme::dim()), joint_span(joint)])
+        .chain([Span::styled(name, theme::TEXT)])
+        .chain(title.map(|title| Span::styled(title, theme::TEXT)))
+        .chain([joint_span(joint)])
+        .collect()
+}
+
+fn place_among_siblings(app: &App) -> Option<Span<'static>> {
+    let Position { at, of } = app.related()?.alongside?.position();
+
+    Some(Span::styled(format!(" {at} of {of}"), theme::dim()))
+}
+
+fn joint_span(joint: &'static str) -> Span<'static> {
+    Span::styled(joint, theme::dim())
+}
+
+fn draw_junctions(frame: &mut Frame, conversation: Rect) {
+    for (y, junction) in [
+        (conversation.top(), "┬"),
+        (conversation.bottom().saturating_sub(1), "┴"),
+    ] {
+        if let Some(cell) = frame.buffer_mut().cell_mut((conversation.x, y)) {
+            cell.set_symbol(junction);
+        }
+    }
+}
+
+fn pull_state(state: Option<PullRequestState>) -> (&'static str, Style, Style) {
+    match state {
+        Some(PullRequestState::Open) => ("open", theme::done(), theme::TEXT),
+        Some(PullRequestState::Draft) => ("draft", theme::dim(), theme::TEXT),
+        Some(PullRequestState::Merged) => ("merged", theme::merged(), theme::TEXT),
+        Some(PullRequestState::Closed) => ("closed", theme::dim(), theme::dim()),
+        None => ("linked", theme::dim(), theme::TEXT),
+    }
+}
+
+fn check_facts(checks: &Checks) -> Vec<Line<'static>> {
+    let decided = checks.passed + checks.failed.len();
+    let mut lines = Vec::new();
+
+    if !checks.failed.is_empty() {
+        lines.push(Line::styled(
+            format!(
+                "{} of {decided} checks failed: {}",
+                checks.failed.len(),
+                checks.failed.join(", ")
+            ),
+            theme::error(),
+        ));
+    } else if checks.passed > 0 {
+        lines.push(Line::styled(
+            format!("{} passed", counted(checks.passed, "check")),
+            theme::done(),
+        ));
+    }
+
+    if checks.running > 0 {
+        lines.push(Line::styled(
+            format!("{} running", counted(checks.running, "check")),
+            theme::TEXT,
+        ));
+    }
+
+    lines
+}
+
+fn pull_facts(details: &PullDetails) -> Vec<Line<'static>> {
+    let plain = |text: String| Line::styled(text, theme::TEXT);
+    let mut lines = vec![plain(format!(
+        "{} · {} → {}",
+        details.author, details.head, details.base
+    ))];
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!("{} changed ", counted(details.changed_files, "file")),
+            theme::TEXT,
+        ),
+        Span::styled(format!("+{}", details.additions), theme::done()),
+        Span::styled(format!(" -{}", details.deletions), theme::error()),
+    ]));
+
+    match &details.checks {
+        Ok(checks) => lines.extend(check_facts(checks)),
+        Err(_) => lines.push(Line::styled("Couldn't read the checks", theme::dim())),
+    }
+
+    for (what, people, style) in [
+        (
+            "changes requested by",
+            &details.changes_requested_by,
+            theme::error(),
+        ),
+        ("approved by", &details.approved_by, theme::done()),
+        ("waiting on", &details.waiting_on, theme::TEXT),
+    ] {
+        if !people.is_empty() {
+            lines.push(Line::styled(format!("{what} {}", people.join(", ")), style));
+        }
+    }
+
+    if details.has_conflicts {
+        lines.push(Line::styled(
+            format!("conflicts with {}", details.base),
+            theme::error(),
+        ));
+    }
+
+    lines
+}
+
+fn fold_marker(is_unfolded: bool) -> Span<'static> {
+    Span::styled(if is_unfolded { "▾ " } else { "▸ " }, theme::dim())
+}
+
+fn counted(count: usize, thing: &str) -> String {
+    match count {
+        1 => format!("1 {thing}"),
+        _ => format!("{count} {thing}s"),
+    }
+}
+
+fn draw_pane(app: &mut App, frame: &mut Frame, face: Face, rect: Rect, page: &Page, look: &Look) {
+    let focused = app.focus().face() == Some(face);
     let pane = app.ui.drawn.pane(face);
     let from = match face {
         Face::Ticket => app.ui.reading.ticket.resolve(pane.scroll_max),
         Face::Conversation => app.conversation_top(),
     };
     let reachable = app.selected_issue().is_some();
-    let mut block = padded_block(Emphasis::of_focus(focused))
-        .title(pane_title(app, face, split, titles, reachable));
+    let setting = look.setting;
+    let title = pane_title(
+        app,
+        face,
+        look.split,
+        &look.titles,
+        reachable,
+        usize::from(rect.width.saturating_sub(5)),
+    );
+    let mut block = padded_block(Emphasis::of_focus(focused)).title(setting.on_border(title));
 
     if focused {
-        let list = fit(&app.workspace.title_of(app.here()), 30);
+        let list = fit(&app.behind_name(), 30);
 
         let back = Action::Back.keys(app.focus()).unwrap_or_default();
 
-        block = block.title_bottom(Line::from(vec![
+        block = block.title_bottom(setting.on_border(Line::from(vec![
             theme::key(back),
             Span::styled(format!(" back to {list}"), theme::dim()),
-        ]));
+        ])));
     }
 
     if pane.scroll_max > 0 {
         let key = match app.focus() {
-            Focus::Main(open) if open == face => Action::SelectNext.keys(app.focus()),
+            focus if focus.face() == Some(face) => Action::SelectNext.keys(app.focus()),
             Focus::List if app.facing() == face => Action::ScrollMainDown.keys(app.focus()),
             _ => None,
         };
 
-        block = block.title_bottom(remaining(pane.scroll_max - from, key).right_aligned());
+        let more = setting.on_border(remaining(pane.scroll_max - from, key));
+
+        block = block.title_bottom(more.right_aligned());
     }
 
     let inner = block.inner(rect);
@@ -278,7 +527,7 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    fn ticket(&self, width: usize) -> Page {
+    fn description(&self, width: usize) -> Page {
         let mut page = Page::new(width);
 
         let Some(issue) = self.subject.issue else {
@@ -295,8 +544,7 @@ impl Writer<'_> {
 
         if !self.split {
             self.latest_comment(&mut page, detail);
-            self.pull_requests(&mut page, detail);
-            self.sub_issues(&mut page, detail);
+            self.related_summary(&mut page);
         }
 
         let description = &self.app.workspace.detail_markdown().description;
@@ -312,11 +560,6 @@ impl Writer<'_> {
             page.push(chips);
         }
 
-        if !self.split || self.subject.note.is_some() {
-            page.blank();
-            self.surroundings(&mut page, detail);
-        }
-
         page
     }
 
@@ -328,29 +571,38 @@ impl Writer<'_> {
             return page;
         }
 
-        if let (true, Some(detail)) = (self.split, self.subject.detail) {
-            if self.subject.note.is_none() {
-                self.sub_issues(&mut page, detail);
+        let is_message = self.subject.note.is_some();
+
+        if let Some(detail) = self.subject.detail {
+            if !is_message {
+                self.all_related(&mut page, detail);
             }
 
-            self.pull_requests(&mut page, detail);
-
-            if self.subject.note.is_none() {
-                self.surroundings(&mut page, detail);
-            }
-
-            let talks = !detail.comments.is_empty() || self.subject.note.is_some();
+            let talks = !detail.comments.is_empty() || is_message;
 
             if !page.is_empty() && talks {
                 page.section("Conversation");
-            } else if !talks {
+            } else if !page.is_empty() {
                 return page;
             }
         }
 
         self.threads(&mut page);
 
+        if let (true, true, Some(detail)) =
+            (is_message, self.subject.has_related, self.subject.detail)
+        {
+            page.blank();
+            self.all_related(&mut page, detail);
+        }
+
         page
+    }
+
+    fn all_related(&self, page: &mut Page, detail: &IssueDetail) {
+        self.sub_issues(page);
+        self.pull_requests(page, detail);
+        self.surroundings(page);
     }
 
     fn nothing_selected(&self, page: &mut Page) {
@@ -405,9 +657,23 @@ impl Writer<'_> {
     }
 
     fn header(&self, page: &mut Page, issue: &IssueSummary) {
-        if let Some(parent) = &issue.parent {
-            let title = parent.title.as_deref().unwrap_or(&parent.identifier);
-            page.push(Span::styled(fit(title, page.width), theme::dim()));
+        let came_from = self.app.previous_ticket().map(|previous| &previous.id);
+
+        if let Some(parent) = issue
+            .parent
+            .as_ref()
+            .filter(|parent| came_from != Some(&parent.id))
+        {
+            let lead = format!("Sub-issue of {} ", parent.identifier);
+            let room = page.width.saturating_sub(width(&lead));
+
+            page.push(vec![
+                Span::styled(lead, theme::section()),
+                Span::styled(
+                    fit(parent.title.as_deref().unwrap_or_default(), room),
+                    theme::dim(),
+                ),
+            ]);
         }
 
         page.push_wrapped(
@@ -490,159 +756,306 @@ impl Writer<'_> {
     }
 
     fn pull_requests(&self, page: &mut Page, detail: &IssueDetail) {
-        if detail.pull_requests.is_empty() {
+        let Some(related) = self
+            .app
+            .related()
+            .filter(|related| !related.pulls.is_empty())
+        else {
             return;
-        }
+        };
 
         page.section("Pull requests");
 
-        let mut pulls: Vec<&PullRequest> = detail.pull_requests.iter().collect();
-        pulls.sort_by_key(|pull| match pull.state {
-            Some(PullRequestState::Open | PullRequestState::Draft) | None => 0,
-            Some(PullRequestState::Merged) => 1,
-            Some(PullRequestState::Closed) => 2,
-        });
-
-        for pull in pulls {
-            let (label, style, title_style) = match pull.state {
-                Some(PullRequestState::Open) => ("open", theme::done(), theme::TEXT),
-                Some(PullRequestState::Draft) => ("draft", theme::dim(), theme::TEXT),
-                Some(PullRequestState::Merged) => ("merged", theme::merged(), theme::TEXT),
-                Some(PullRequestState::Closed) => ("closed", theme::dim(), theme::dim()),
-                None => ("linked", theme::dim(), theme::TEXT),
-            };
+        for pull in related.pulls {
+            let (label, style, title_style) = pull_state(self.known_state(pull));
             let prefix = format!("[{}] ", detail.identifier);
             let title = pull.title.trim_start_matches(&prefix);
+            let name = format!("{} ", pull.name());
+            let room = page.width.saturating_sub(11 + width(&name));
+            let is_unfolded = self.app.is_unfolded(Relative::Pull(pull));
+            let from = page.lines.len();
 
+            self.highlight_from_here(page, Relative::Pull(pull));
             page.push(vec![
+                fold_marker(is_unfolded),
                 Span::styled(column(label, 9), style),
-                Span::styled(fit(title, page.width.saturating_sub(9)), title_style),
+                Span::styled(name, theme::dim()),
+                Span::styled(fit(title, room), title_style),
             ]);
+
+            if is_unfolded {
+                let cut_off = (width(title) > room).then_some(title);
+                self.pull_details(page, pull, cut_off);
+            }
+
+            page.spots.push((from, page.lines.len()));
+
+            if is_unfolded {
+                self.pull_description(page, pull);
+            }
         }
 
         page.blank();
     }
 
-    fn sub_issues(&self, page: &mut Page, detail: &IssueDetail) {
-        if detail.children.is_empty() {
+    fn pull_description(&self, page: &mut Page, pull: &PullRequest) {
+        let Some(loaded) = self.app.workspace.description_of(pull) else {
             return;
+        };
+        let row = Relative::Description(pull);
+        let is_unfolded = self.app.is_unfolded(row);
+        let from = page.lines.len();
+
+        self.highlight_from_here(page, row);
+        page.push(vec![
+            Span::raw(PULL_INDENT),
+            fold_marker(is_unfolded),
+            Span::styled("Description", theme::section()),
+        ]);
+
+        if is_unfolded {
+            page.push_rendered(&loaded.description, &[Span::raw(PULL_INDENT)], &self.sizing);
         }
 
-        let total = detail.children.len();
-        let done = detail
-            .children
+        page.spots.push((from, page.lines.len()));
+    }
+
+    fn loaded_pull(&self, pull: &PullRequest) -> Option<&Remote<LoadedPull>> {
+        self.app.workspace.pull(&pull.on_github()?)
+    }
+
+    fn known_state(&self, pull: &PullRequest) -> Option<PullRequestState> {
+        self.loaded_pull(pull)
+            .and_then(Remote::value)
+            .map(|loaded| loaded.details.state)
+            .or(pull.state)
+    }
+
+    fn pull_details(&self, page: &mut Page, pull: &PullRequest, cut_off: Option<&str>) {
+        let cell = self.loaded_pull(pull);
+        let indent = [Span::raw(PULL_INDENT)];
+        let when = |verb: &str, at: Option<Timestamp>| {
+            at.map(|at| format!("{verb} {}", at.humanise(self.app.now)))
+        };
+        let loaded = cell.and_then(Remote::value);
+        let dates: Vec<String> = [
+            when("linked", pull.linked_at),
+            when(
+                "updated",
+                loaded
+                    .map(|loaded| loaded.details.updated_at)
+                    .or(pull.updated_at),
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let facts = [
+            pull.repository().map(str::to_string),
+            pull.subtitle.clone(),
+            (!dates.is_empty()).then(|| dates.join(" · ")),
+        ];
+
+        if let Some(title) = cut_off {
+            page.push_wrapped(Line::styled(title.to_string(), theme::TITLE), &indent);
+        }
+
+        for fact in facts.into_iter().flatten() {
+            page.push_wrapped(Line::styled(fact, theme::dim()), &indent);
+        }
+
+        if let Some(loaded) = loaded {
+            for line in pull_facts(&loaded.details) {
+                page.push_wrapped(line, &indent);
+            }
+        }
+
+        match cell.map(Remote::status) {
+            Some(CacheStatus::Loading) => {
+                page.push_wrapped(Line::styled("Loading from GitHub…", theme::dim()), &indent);
+            }
+            Some(CacheStatus::Failed(reason)) => {
+                page.push_wrapped(Line::styled(reason, theme::dim()), &indent);
+            }
+            Some(CacheStatus::Idle | CacheStatus::Revalidating | CacheStatus::Ready) | None => {}
+        }
+
+        let mut keys = Vec::new();
+
+        for (action, label) in [
+            (Action::OpenInBrowser, "open in browser"),
+            (Action::YankUrl, "copy link"),
+        ] {
+            if let Some(key) = action.keys(Focus::Related) {
+                keys.push(theme::key(key));
+                keys.push(Span::raw(format!(" {label}   ")));
+            }
+        }
+
+        page.push_wrapped(Line::from(keys), &indent);
+    }
+
+    fn highlight_from_here(&self, page: &mut Page, relative: Relative) {
+        let row = page.lines.len();
+
+        if self
+            .app
+            .highlighted()
+            .is_some_and(|highlighted| highlighted.spot() == relative.spot())
+        {
+            page.highlighted = Some(row);
+        }
+    }
+
+    fn progress(related: &Related, bar: usize) -> [Span<'static>; 3] {
+        let total = related.sub_issues.len();
+        let done = related
+            .sub_issues
             .iter()
             .filter(|child| child.state.state_type.is_closed())
             .count();
-        let bar = page.width.min(BAR_ROOM).saturating_sub(10);
         let filled = (bar * done).checked_div(total).unwrap_or(0);
 
-        page.section("Sub-issues");
-        page.push(vec![
+        [
             Span::styled("█".repeat(filled), theme::done()),
             Span::styled("░".repeat(bar - filled), theme::dim()),
             Span::raw(format!(" {done} of {total}")),
-        ]);
+        ]
+    }
 
-        let mut children: Vec<&SubIssue> = detail.children.iter().collect();
-        children.sort_by_key(|child| {
-            let mine = child.assignee.as_ref().is_some_and(|user| user.is_me);
+    fn related_summary(&self, page: &mut Page) {
+        let Some(related) = self.app.related().filter(|related| !related.is_empty()) else {
+            return;
+        };
+        let way_in = || [Span::raw("  "), theme::key("m")];
 
-            (
-                child.state.state_type.is_closed(),
-                !mine,
-                child.priority.rank(),
-            )
-        });
+        if !related.sub_issues.is_empty() {
+            let mut line = vec![Span::styled("Sub-issues  ", theme::section())];
+            line.extend(Self::progress(&related, SUMMARY_BAR));
+            line.extend(way_in());
+            page.push(line);
+        }
 
-        for child in children {
-            let who = child
-                .assignee
-                .as_ref()
-                .map_or_else(String::new, Self::person);
-            let style = if child.state.state_type.is_closed() {
-                theme::dim()
-            } else {
-                theme::TEXT
-            };
-            let title = display_title(child.title.as_deref());
+        if !related.pulls.is_empty() {
+            let mut line = vec![Span::styled("Pull requests  ", theme::section())];
 
-            page.push(vec![
-                theme::priority_mark(child.priority),
-                theme::state_glyph(&child.state),
-                Span::raw(" "),
-                Span::styled(column(&child.identifier, 12), theme::dim()),
-                Span::styled(column(title, page.width.saturating_sub(26)), style),
-                Span::styled(format!(" {}", fit(&who, 9)), theme::dim()),
-            ]);
+            for pull in &related.pulls {
+                let (label, style, _) = pull_state(self.known_state(pull));
+                line.push(Span::raw(format!("{} ", pull.name())));
+                line.push(Span::styled(format!("{label}  "), style));
+            }
+
+            line.push(theme::key("m"));
+            page.push_wrapped(Line::from(line), &[]);
+        }
+
+        if related.sub_issues.is_empty() && related.pulls.is_empty() {
+            let names: Vec<String> = related.iter().map(Relative::name).collect();
+            let mut line = vec![
+                Span::styled("Related  ", theme::section()),
+                Span::raw(fit(&names.join(", "), page.width.saturating_sub(12))),
+            ];
+            line.extend(way_in());
+            page.push(line);
         }
 
         page.blank();
     }
 
-    fn surroundings(&self, page: &mut Page, detail: &IssueDetail) {
-        if let Some(parent) = &detail.parent {
-            let title = display_title(parent.title.as_deref());
+    fn sub_issues(&self, page: &mut Page) {
+        let Some(related) = self
+            .app
+            .related()
+            .filter(|related| !related.sub_issues.is_empty())
+        else {
+            return;
+        };
+        let bar = page.width.min(BAR_ROOM).saturating_sub(10);
 
+        page.section("Sub-issues");
+        page.push(Self::progress(&related, bar).to_vec());
+
+        for child in related.sub_issues {
+            self.ticket(page, child);
+        }
+
+        page.blank();
+    }
+
+    fn surroundings(&self, page: &mut Page) {
+        let Some(related) = self.app.related() else {
+            return;
+        };
+
+        if let Some(parent) = related.parent {
             page.section("Part of");
-            page.push(vec![
-                Span::styled(format!("{}  ", parent.identifier), theme::dim()),
-                Span::raw(fit(
-                    title,
-                    page.width.saturating_sub(width(&parent.identifier) + 2),
-                )),
-            ]);
+            self.ticket(page, parent);
             page.blank();
         }
 
-        let mentioned = self.mentioned(detail);
+        if let Some(alongside) = related.alongside {
+            page.section("Alongside");
 
-        if mentioned.is_empty() {
-            return;
-        }
-
-        page.section("Mentions");
-
-        for issue in mentioned {
-            let title = display_title(issue.title.as_deref());
-
-            page.push(vec![
-                theme::state_glyph(&issue.state),
-                Span::raw(" "),
-                Span::styled(column(&issue.identifier, 13), theme::dim()),
-                Span::raw(fit(title, page.width.saturating_sub(15))),
-            ]);
-        }
-
-        page.blank();
-    }
-
-    fn mentioned(&self, detail: &IssueDetail) -> Vec<&IssueSummary> {
-        let mut found: Vec<&IssueSummary> = Vec::new();
-        let words = detail
-            .description
-            .as_deref()
-            .unwrap_or_default()
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-            .filter(|word| word.contains('-') && *word != detail.identifier);
-
-        for word in words {
-            let is_child = detail.children.iter().any(|child| child.identifier == word);
-            let is_listed = found.iter().any(|issue| issue.identifier == word);
-
-            if is_child || is_listed {
-                continue;
+            for issue in alongside.before {
+                self.ticket(page, issue);
             }
 
-            found.extend(
-                self.app
-                    .workspace
-                    .known_issues()
-                    .find(|issue| issue.identifier == word),
-            );
+            page.push(self.ticket_row(
+                page.width,
+                alongside.open,
+                Span::styled("› ", theme::accent()),
+            ));
+
+            for issue in alongside.after {
+                self.ticket(page, issue);
+            }
+
+            page.blank();
         }
 
-        found
+        if !related.mentions.is_empty() {
+            page.section("Mentions");
+
+            for issue in related.mentions {
+                self.ticket(page, issue);
+            }
+
+            page.blank();
+        }
+    }
+
+    fn ticket(&self, page: &mut Page, issue: &IssueSummary) {
+        let row = page.lines.len();
+        self.highlight_from_here(page, Relative::Ticket(issue));
+        page.spots.push((row, row + 1));
+        page.push(self.ticket_row(page.width, issue, theme::priority_mark(issue.priority)));
+    }
+
+    fn ticket_row(
+        &self,
+        width: usize,
+        issue: &IssueSummary,
+        lead: Span<'static>,
+    ) -> Vec<Span<'static>> {
+        let who = issue
+            .assignee
+            .as_ref()
+            .map_or_else(String::new, Self::person);
+        let style = if issue.state.state_type.is_closed() {
+            theme::dim()
+        } else {
+            theme::TEXT
+        };
+        let title = display_title(issue.title.as_deref());
+
+        vec![
+            lead,
+            theme::state_glyph(&issue.state),
+            Span::raw(" "),
+            Span::styled(column(&issue.identifier, 12), theme::dim()),
+            Span::styled(column(title, width.saturating_sub(26)), style),
+            Span::styled(format!(" {}", fit(&who, 9)), theme::dim()),
+        ]
     }
 
     fn threads(&self, page: &mut Page) {
@@ -674,18 +1087,18 @@ impl Writer<'_> {
         let selected = self.app.comment_cursor();
         let bodies = &self.app.workspace.detail_markdown().comment_bodies;
 
-        for index in self.app.conversation() {
+        for (position, index) in self.app.conversation().into_iter().enumerate() {
             let (Some(entry), Some(body)) = (threaded.get(index), bodies.get(index)) else {
                 continue;
             };
 
-            if entry.depth == 0 && !page.comments.is_empty() {
+            if entry.depth == 0 && position > 0 {
                 page.blank();
             }
 
             let from = page.lines.len();
             self.comment(page, entry, body, selected == Some(index), lead);
-            page.comments.push((from, page.lines.len()));
+            page.spots.push((from, page.lines.len()));
         }
 
         if threaded.is_empty() && self.subject.note.is_none() {

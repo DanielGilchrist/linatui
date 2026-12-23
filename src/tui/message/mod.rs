@@ -17,6 +17,7 @@ use crate::api::{
     NotificationTarget, Page, SavedView, Session, StateOption, Team, TeamId, User, ViewId,
     ViewPage, ViewPreferences,
 };
+use crate::github::{PullAddress, PullDetails, PullFailure};
 use crate::store::Account;
 use crate::tui::feed::{FeedKey, FeedRequest};
 
@@ -113,6 +114,10 @@ pub enum Message {
     DetailLoaded {
         detail: Box<IssueDetail>,
         reveal: Reveal,
+    },
+    PullRequestLoaded {
+        address: PullAddress,
+        outcome: Result<Box<PullDetails>, PullFailure>,
     },
     RecentLoaded(Vec<IssueSummary>),
     RecentCleared,

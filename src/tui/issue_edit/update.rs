@@ -62,13 +62,16 @@ pub(crate) fn open_labels(app: &mut App) -> Effects {
 }
 
 fn current_labels(app: &App) -> Vec<Label> {
-    if let Some(detail) = app.open_detail() {
+    let target = app.target_issue();
+
+    if let Some(detail) = app
+        .open_detail()
+        .filter(|detail| target.is_some_and(|issue| issue.id == detail.id))
+    {
         return detail.labels.clone();
     }
 
-    app.selected_issue()
-        .map(|issue| issue.labels.clone())
-        .unwrap_or_default()
+    target.map(|issue| issue.labels.clone()).unwrap_or_default()
 }
 
 pub(crate) fn priority_items() -> Vec<PickerItem> {
@@ -181,10 +184,13 @@ pub(crate) fn open_picker(app: &mut App, kind: PickerKind, target: FocusedIssue)
 pub(crate) fn apply_labels(mut labels: Labels, key: KeyEvent) -> Outcome {
     match LabelsInput::from_key(key) {
         Some(LabelsInput::Cancel) => Outcome::set_reporting(Overlay::None, Status::Cancelled),
-        Some(LabelsInput::Submit) => Outcome::dismiss(Effect::Api(ApiCommand::UpdateIssue {
-            id: labels.target_issue.clone(),
-            update: IssueUpdate::Labels(labels.selected_ids()),
-        })),
+        Some(LabelsInput::Submit) => match labels.change() {
+            Some(change) => Outcome::dismiss(Effect::Api(ApiCommand::UpdateIssue {
+                id: labels.target_issue,
+                update: IssueUpdate::Labels(change),
+            })),
+            None => Outcome::close(),
+        },
         Some(LabelsInput::Toggle) => {
             labels.toggle_highlighted();
             Outcome::set(Overlay::Labels(labels))

@@ -360,7 +360,7 @@ fn unfold_to(app: &mut App, tab: &Tab, row: &RowKey) -> Option<Place> {
 }
 
 pub(crate) fn toggle_queued(app: &mut App) -> Report {
-    let Some(issue) = app.selected_issue().cloned() else {
+    let Some(issue) = app.target_issue().cloned() else {
         return Effects::default().into();
     };
     let issue = app.workspace.newest(issue);
@@ -506,7 +506,7 @@ pub(crate) fn browse_recent(app: &mut App) -> Effects {
 }
 
 fn resume(app: &mut App, focus: Focus) -> Effects {
-    if let Focus::Main(face) = focus {
+    if let Some(face) = focus.face() {
         app.enter_main(face);
     }
 

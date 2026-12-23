@@ -242,8 +242,8 @@ expression: "render_styled_to_string(&mut app, 100, 30)"
     [40] fg=Some(Reset) bg=Some(Reset) mod=DIM "▏ "
     [42] fg=Some(Green) bg=Some(Reset) mod=NONE "oven-ctl --set-target 430"
     [99] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-╰──────────────────────────────1 of 3╯╰───────────────────────────────────────────────────3 more J↓╯
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "╰──────────────────────────────1 of 3╯╰───────────────────────────────────────────────────3 more "
+╰──────────────────────────────1 of 3╯╰───────────────────────────────────────────────────2 more J↓╯
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "╰──────────────────────────────1 of 3╯╰───────────────────────────────────────────────────2 more "
     [97] fg=Some(Yellow) bg=Some(Reset) mod=DIM "J"
     [98] fg=Some(Reset) bg=Some(Reset) mod=DIM "↓╯"
  Your tabs and panels, saved as you change them   esc close

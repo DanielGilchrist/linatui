@@ -30,5 +30,5 @@ expression: "render_to_string(&mut app, 100, 30)"
 │● DAN2-7    danniiee replied     10h││                                                            │
 │● DAN-10    danniiee assigned …   1d││ ▏ sudo oven-ctl --reset-pid                                │
 │  DAN2-5    danniiee status ch…   2d││ ▏ oven-ctl --set-target 430                                │
-╰──────────────────────────────1 of 3╯╰───────────────────────────────────────────────────3 more J↓╯
+╰──────────────────────────────1 of 3╯╰───────────────────────────────────────────────────2 more J↓╯
  Your tabs and panels, saved as you change them   esc close

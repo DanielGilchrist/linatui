@@ -6,14 +6,18 @@ use super::message::{Commands, RuntimeCommand};
 use super::overlay::{Confirm, Input, Overlay, Prefix};
 use super::panels::{listing, Listing, Panels, Place, Row, Source, Tab};
 use super::problems::{Problems, ProblemsView};
+use super::related::{Opening, Related, Relation, Relative};
 use super::render::{Drawn, DrawnConversation, Fits, Pane};
 use super::spinner::Spinner;
 use super::status::Status;
 use super::workspace::WorkspaceData;
+use crate::api::PullRequest;
 use crate::api::{
     Comment, CommentId, IssueDetail, IssueId, IssueSummary, NotificationItem, Page, TeamId,
     Timestamp,
 };
+use crate::github::PullAddress;
+use crate::non_empty::NonEmpty;
 use crate::store::PersistedCache;
 use crate::tui::feed::{FeedKey, FeedRequest};
 use crate::tui::issue_edit::{AssignOptions, Labels, Picker, PickerKind, SearchPhase};
@@ -48,6 +52,7 @@ impl Zoom {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WayBack {
     StopFinding,
+    PreviousTicket,
     LeaveMain,
     Unzoom,
     ClosePeek,
@@ -77,7 +82,16 @@ impl FocusedIssue {
 pub struct Reading {
     pub ticket: Scroll,
     pub conversation: Viewpoint,
-    pub comment: Option<CommentId>,
+    pub spot: Option<Spot>,
+    unfolded: Vec<Spot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Spot {
+    Ticket(IssueId),
+    Pull(String),
+    Description(String),
+    Comment(CommentId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +117,7 @@ impl Viewpoint {
         let Pane { rows, scroll_max } = drawn.pane;
         let top = self.scroll().resolve(scroll_max);
 
-        let revealed = match (self, drawn.comments.get(selected)) {
+        let revealed = match (self, drawn.spots.get(selected)) {
             (Viewpoint::Scrolled(_), _) | (Viewpoint::Revealing { .. }, None) => top,
             (Viewpoint::Revealing { .. }, Some(&(from, to))) => {
                 if to > top + rows {
@@ -121,7 +135,7 @@ impl Viewpoint {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CommentSpot {
+pub(crate) struct Whereabouts {
     position: usize,
     pub(crate) near: Scroll,
 }
@@ -151,10 +165,32 @@ impl Settling {
 enum Attention {
     #[default]
     List,
-    Reading {
-        issue: Box<IssueSummary>,
-        face: Face,
-    },
+    Reading(Box<Trail>),
+}
+
+#[derive(Debug)]
+struct Trail {
+    open: Visit,
+    behind: Vec<Left>,
+}
+
+#[derive(Debug)]
+struct Visit {
+    issue: IssueSummary,
+    face: Face,
+}
+
+#[derive(Debug)]
+struct Left {
+    visit: Visit,
+    reading: Reading,
+    then: Relation,
+}
+
+#[derive(Clone, Copy)]
+pub struct Crumb<'a> {
+    pub issue: &'a IssueSummary,
+    pub then: Relation,
 }
 
 pub struct LeftMain(());
@@ -436,19 +472,23 @@ impl App {
 
     fn focus_in_flight(&self) -> bool {
         self.workspace.detail().in_flight()
+            || self.workspace.pulls_in_flight()
             || self.workspace.status_of(&self.here().show).in_flight()
     }
 
     pub fn focus(&self) -> Focus {
         match &self.ui.attention {
             Attention::List => Focus::List,
-            Attention::Reading { face, .. } => Focus::Main(*face),
+            Attention::Reading(_) if self.highlighted().is_some() => Focus::Related,
+            Attention::Reading(trail) => Focus::Main(trail.open.face),
         }
     }
 
     pub fn way_back(&self) -> Option<WayBack> {
         if self.ui.find_query.is_some() {
             Some(WayBack::StopFinding)
+        } else if self.previous_ticket().is_some() {
+            Some(WayBack::PreviousTicket)
         } else if self.focus() != Focus::List {
             Some(WayBack::LeaveMain)
         } else if self.ui.zoom == Zoom::Full {
@@ -483,35 +523,186 @@ impl App {
     }
 
     pub fn facing(&self) -> Face {
-        match self.focus() {
-            Focus::List => self.preview(),
-            Focus::Main(face) => face,
-        }
+        self.focus().face().unwrap_or_else(|| self.preview())
     }
 
     pub fn swapped(&self) -> Face {
-        match self.focus() {
-            Focus::List => Face::Conversation,
-            Focus::Main(face) => face.other(),
-        }
+        self.focus().face().map_or(Face::Conversation, Face::other)
     }
 
     pub fn enter_main(&mut self, face: Face) -> bool {
-        let Some(issue) = self.selected_issue().cloned().map(Box::new) else {
-            return false;
-        };
+        if let Attention::Reading(trail) = &mut self.ui.attention {
+            trail.open.face = face;
+        } else {
+            let Some(issue) = self.selected_issue().cloned() else {
+                return false;
+            };
 
-        self.ui.attention = Attention::Reading { issue, face };
+            self.ui.attention = Attention::Reading(Box::new(Trail {
+                open: Visit { issue, face },
+                behind: Vec::new(),
+            }));
+        }
 
         if face == Face::Conversation {
-            self.reveal_comment();
+            self.reveal_spot();
         }
 
         true
     }
 
+    pub fn open_highlighted(&mut self) {
+        let Some(issue) = self.highlighted().and_then(Relative::ticket).cloned() else {
+            return;
+        };
+
+        if let Some(depth) = self.depth_of(&issue.id) {
+            return self.return_to(depth);
+        }
+
+        match self.related().map(|related| related.opening(&issue)) {
+            Some(Opening::Beside) => self.open_beside(issue),
+            Some(Opening::Through(relation)) => self.open_through(issue, relation),
+            None => {}
+        }
+    }
+
+    fn depth_of(&self, id: &IssueId) -> Option<usize> {
+        self.trail()?
+            .behind
+            .iter()
+            .position(|left| left.visit.issue.id == *id)
+    }
+
+    fn return_to(&mut self, depth: usize) {
+        if let Attention::Reading(trail) = &mut self.ui.attention {
+            trail.behind.truncate(depth + 1);
+        }
+
+        self.return_to_previous();
+    }
+
+    fn open_beside(&mut self, issue: IssueSummary) {
+        let Attention::Reading(trail) = &mut self.ui.attention else {
+            return;
+        };
+
+        if let Some(parent) = trail.behind.last_mut() {
+            parent.reading.spot = Some(Spot::Ticket(issue.id.clone()));
+        }
+
+        trail.open = Visit {
+            issue,
+            face: Face::Ticket,
+        };
+    }
+
+    fn open_through(&mut self, issue: IssueSummary, then: Relation) {
+        let reading = Reading {
+            conversation: Viewpoint::Revealing {
+                near: self.whereabouts().near,
+            },
+            ..self.ui.reading.clone()
+        };
+        let Attention::Reading(trail) = &mut self.ui.attention else {
+            return;
+        };
+        let visit = std::mem::replace(
+            &mut trail.open,
+            Visit {
+                issue,
+                face: Face::Ticket,
+            },
+        );
+        trail.behind.push(Left {
+            visit,
+            reading,
+            then,
+        });
+    }
+
+    pub fn return_to_previous(&mut self) {
+        let Attention::Reading(trail) = &mut self.ui.attention else {
+            return;
+        };
+        let Some(Left { visit, reading, .. }) = trail.behind.pop() else {
+            return;
+        };
+
+        trail.open = visit;
+        self.follow_selection();
+        self.ui.reading = reading;
+    }
+
+    fn trail(&self) -> Option<&Trail> {
+        match &self.ui.attention {
+            Attention::Reading(trail) => Some(trail),
+            Attention::List => None,
+        }
+    }
+
+    pub fn crumbs(&self) -> Option<NonEmpty<Crumb<'_>>> {
+        let behind = self.trail()?.behind.iter();
+
+        NonEmpty::from_vec(
+            behind
+                .map(|left| Crumb {
+                    issue: &left.visit.issue,
+                    then: left.then,
+                })
+                .collect(),
+        )
+    }
+
+    pub fn is_unfolded(&self, relative: Relative) -> bool {
+        self.ui.reading.unfolded.contains(&relative.spot())
+    }
+
+    pub fn unfolded_pulls(&self) -> Vec<PullAddress> {
+        self.related()
+            .into_iter()
+            .flat_map(|related| related.pulls)
+            .filter(|pull| self.is_unfolded(Relative::Pull(pull)))
+            .filter_map(PullRequest::on_github)
+            .collect()
+    }
+
+    pub fn toggle_highlighted(&mut self) {
+        let Some(spot) = self.highlighted().map(Relative::spot) else {
+            return;
+        };
+        let unfolded = &mut self.ui.reading.unfolded;
+
+        match unfolded.iter().position(|known| *known == spot) {
+            Some(at) => {
+                unfolded.remove(at);
+            }
+            None => unfolded.push(spot),
+        }
+
+        self.reveal_spot();
+    }
+
+    pub fn previous_ticket(&self) -> Option<&IssueSummary> {
+        self.trail()?.behind.last().map(|left| &left.visit.issue)
+    }
+
+    pub fn shows_only_related(&self) -> bool {
+        self.open_detail().is_some()
+            && !self.has_comments()
+            && self.selected_notification().is_none()
+            && self.related().is_some_and(|related| !related.is_empty())
+    }
+
+    pub fn behind_name(&self) -> String {
+        self.previous_ticket().map_or_else(
+            || self.workspace.title_of(self.here()),
+            |issue| issue.identifier.clone(),
+        )
+    }
+
     pub fn leave_main(&mut self) -> LeftMain {
-        if let Attention::Reading { .. } = std::mem::take(&mut self.ui.attention) {
+        if let Attention::Reading(_) = std::mem::take(&mut self.ui.attention) {
             self.ui.zoom = Zoom::Normal;
         }
 
@@ -531,7 +722,7 @@ impl App {
 
     pub(crate) fn held_issue(&self) -> Option<&IssueSummary> {
         match &self.ui.attention {
-            Attention::Reading { issue, .. } => Some(issue),
+            Attention::Reading(trail) => Some(&trail.open.issue),
             Attention::List => None,
         }
     }
@@ -546,7 +737,10 @@ impl App {
         }
 
         match &self.ui.attention {
-            Attention::Reading { issue: held, .. } => self.workspace.latest_about(&held.id),
+            Attention::Reading(trail) if trail.behind.is_empty() => {
+                self.workspace.latest_about(&trail.open.issue.id)
+            }
+            Attention::Reading(_) => None,
             Attention::List => match self.selected_row()? {
                 Row::Notification { item, .. } => Some(item),
                 _ => None,
@@ -575,6 +769,26 @@ impl App {
                 None => Settling::Settled,
             };
             self.workspace.show(shown);
+        }
+
+        self.settle_spot();
+    }
+
+    fn settle_spot(&mut self) {
+        if self.focus().face() != Some(Face::Conversation) {
+            return;
+        }
+
+        let spots = self.spots();
+        let is_there = self
+            .ui
+            .reading
+            .spot
+            .as_ref()
+            .is_some_and(|spot| spots.contains(spot));
+
+        if !is_there && !spots.is_empty() {
+            self.ui.reading.spot = spots.into_iter().nth(self.spot_position());
         }
     }
 
@@ -608,11 +822,11 @@ impl App {
     }
 
     fn refresh_held(&mut self) {
-        let Attention::Reading { issue, .. } = &mut self.ui.attention else {
+        let Attention::Reading(trail) = &mut self.ui.attention else {
             return;
         };
 
-        **issue = self.workspace.newest((**issue).clone());
+        trail.open.issue = self.workspace.newest(trail.open.issue.clone());
     }
 
     pub fn open_detail(&self) -> Option<&IssueDetail> {
@@ -635,24 +849,118 @@ impl App {
             .unwrap_or_default()
     }
 
-    fn comment_id_at(&self, threaded: usize) -> Option<CommentId> {
-        self.open_detail()?
-            .threaded_comments()
-            .get(threaded)
-            .map(|entry| entry.comment.id.clone())
+    pub fn related(&self) -> Option<Related<'_>> {
+        let opened_from = self.previous_ticket().map(|issue| &issue.id);
+
+        self.open_detail()
+            .map(|detail| Related::of(&self.workspace, detail, opened_from))
     }
 
-    fn conversation_position(&self) -> usize {
+    pub fn highlighted(&self) -> Option<Relative<'_>> {
+        let Attention::Reading(trail) = &self.ui.attention else {
+            return None;
+        };
+
+        if trail.open.face != Face::Conversation {
+            return None;
+        }
+
+        let detail = self.open_detail()?;
+
+        match self.ui.reading.spot.as_ref()? {
+            Spot::Ticket(id) => detail
+                .family()
+                .chain(self.siblings(detail))
+                .chain(self.workspace.known_issues())
+                .find(|issue| issue.id == *id)
+                .map(Relative::Ticket),
+            Spot::Pull(url) => detail
+                .pull_requests
+                .iter()
+                .find(|pull| pull.url == *url)
+                .map(Relative::Pull),
+            Spot::Description(url) => detail
+                .pull_requests
+                .iter()
+                .find(|pull| pull.url == *url)
+                .map(Relative::Description),
+            Spot::Comment(_) => None,
+        }
+    }
+
+    fn siblings<'a>(&'a self, detail: &IssueDetail) -> impl Iterator<Item = &'a IssueSummary> {
+        detail
+            .parent
+            .as_ref()
+            .and_then(|parent| self.workspace.known_detail(&parent.id))
+            .into_iter()
+            .flat_map(|parent| &parent.children)
+    }
+
+    pub fn target_issue(&self) -> Option<&IssueSummary> {
+        match self.highlighted() {
+            Some(relative) => relative.ticket(),
+            None => self.selected_issue(),
+        }
+    }
+
+    pub fn target_url(&self) -> Option<&str> {
+        match self.highlighted() {
+            Some(relative) => Some(relative.url()),
+            None => self.selected_issue().map(|issue| issue.url.as_str()),
+        }
+    }
+
+    fn related_rows(&self) -> Vec<Relative<'_>> {
+        let mut rows = Vec::new();
+        let Some(related) = self.related() else {
+            return rows;
+        };
+
+        for relative in related.iter() {
+            rows.push(relative);
+
+            if let Relative::Pull(pull) = relative {
+                let has_description =
+                    self.is_unfolded(relative) && self.workspace.description_of(pull).is_some();
+
+                rows.extend(has_description.then_some(Relative::Description(pull)));
+            }
+        }
+
+        rows
+    }
+
+    fn spots(&self) -> Vec<Spot> {
         let Some(detail) = self.open_detail() else {
-            return 0;
+            return Vec::new();
         };
         let threaded = detail.threaded_comments();
+        let comments = self
+            .conversation()
+            .into_iter()
+            .filter_map(|index| threaded.get(index))
+            .map(|entry| Spot::Comment(entry.comment.id.clone()));
+        let tickets = self.related_rows().into_iter().map(Relative::spot);
 
-        self.conversation()
+        if self.selected_notification().is_some() {
+            comments.chain(tickets).collect()
+        } else {
+            tickets.chain(comments).collect()
+        }
+    }
+
+    fn spot_position(&self) -> usize {
+        let spots = self.spots();
+        let chosen = self.ui.reading.spot.as_ref();
+
+        spots
             .iter()
-            .position(|&index| {
-                threaded.get(index).map(|entry| &entry.comment.id)
-                    == self.ui.reading.comment.as_ref()
+            .position(|spot| Some(spot) == chosen)
+            .or_else(|| {
+                spots
+                    .iter()
+                    .position(|spot| matches!(spot, Spot::Comment(_)))
             })
             .unwrap_or(0)
     }
@@ -662,9 +970,14 @@ impl App {
             return None;
         }
 
-        self.conversation()
-            .get(self.conversation_position())
-            .copied()
+        let Some(Spot::Comment(id)) = self.spots().into_iter().nth(self.spot_position()) else {
+            return None;
+        };
+
+        self.open_detail()?
+            .threaded_comments()
+            .iter()
+            .position(|entry| entry.comment.id == id)
     }
 
     pub fn selected_comment(&self) -> Option<&Comment> {
@@ -679,13 +992,13 @@ impl App {
             self.ui
                 .reading
                 .conversation
-                .top(drawn, self.conversation_position())
+                .top(drawn, self.spot_position())
         })
     }
 
-    pub(crate) fn comment_spot(&self) -> CommentSpot {
-        CommentSpot {
-            position: self.conversation_position(),
+    pub(crate) fn whereabouts(&self) -> Whereabouts {
+        Whereabouts {
+            position: self.spot_position(),
             near: match self.ui.drawn.conversation {
                 Some(_) => Scroll::At(self.conversation_top()),
                 None => self.ui.reading.conversation.scroll(),
@@ -693,38 +1006,39 @@ impl App {
         }
     }
 
-    fn reveal_comment(&mut self) {
+    fn reveal_spot(&mut self) {
         self.ui.reading.conversation = Viewpoint::Revealing {
-            near: self.comment_spot().near,
+            near: self.whereabouts().near,
         };
     }
 
-    pub(crate) fn keep_comment_spot(&mut self, spot: CommentSpot) {
-        let Some(chosen) = &self.ui.reading.comment else {
+    pub(crate) fn keep_spot(&mut self, before: Whereabouts) {
+        let Some(chosen) = &self.ui.reading.spot else {
             return;
         };
-        let survives = self
-            .open_detail()
-            .is_some_and(|detail| detail.comments.iter().any(|comment| comment.id == *chosen));
+        let spots = self.spots();
 
-        if !survives {
-            let last = self.conversation().len().saturating_sub(1);
-            self.ui.reading.comment = self.comment_id_in_order(spot.position.min(last));
-            self.ui.reading.conversation = Viewpoint::Revealing { near: spot.near };
+        if !spots.is_empty() && !spots.contains(chosen) {
+            let was_comment = matches!(chosen, Spot::Comment(_));
+
+            self.ui.reading.spot = spots
+                .into_iter()
+                .enumerate()
+                .min_by_key(|(at, spot)| {
+                    let is_comment = matches!(spot, Spot::Comment(_));
+
+                    (is_comment != was_comment, at.abs_diff(before.position))
+                })
+                .map(|(_, spot)| spot);
+            self.ui.reading.conversation = Viewpoint::Revealing { near: before.near };
         }
     }
 
-    fn select_comment(&mut self, position: usize) {
-        if let Some(chosen) = self.comment_id_in_order(position) {
-            self.reveal_comment();
-            self.ui.reading.comment = Some(chosen);
+    fn select_spot(&mut self, position: usize) {
+        if let Some(chosen) = self.spots().into_iter().nth(position) {
+            self.reveal_spot();
+            self.ui.reading.spot = Some(chosen);
         }
-    }
-
-    fn comment_id_in_order(&self, position: usize) -> Option<CommentId> {
-        let threaded = *self.conversation().get(position)?;
-
-        self.comment_id_at(threaded)
     }
 
     pub(crate) fn put_cursor(&mut self, source: &Source, place: Place) {
@@ -786,17 +1100,17 @@ impl App {
         }
     }
 
-    fn step_comment(&mut self, direction: Direction) {
-        let Some(count) = std::num::NonZeroUsize::new(self.conversation().len()) else {
+    fn step_spot(&mut self, direction: Direction) {
+        let Some(count) = std::num::NonZeroUsize::new(self.spots().len()) else {
             return self.scroll_face(Face::Conversation, direction, SCROLL_STEP);
         };
-        let at = self.conversation_position();
+        let at = self.spot_position();
         let rows = self.ui.drawn.pane(Face::Conversation).rows;
         let top = self.conversation_top();
         let half = (rows / 2).max(1);
         let drawn = self.ui.drawn.conversation.as_ref();
 
-        if let Some(&(from, to)) = drawn.and_then(|drawn| drawn.comments.get(at)) {
+        if let Some(&(from, to)) = drawn.and_then(|drawn| drawn.spots.get(at)) {
             let below = to.saturating_sub(top + rows);
             let above = top.saturating_sub(from);
 
@@ -812,9 +1126,9 @@ impl App {
         }
 
         match direction {
-            Direction::Next if at + 1 < count.get() => self.select_comment(at + 1),
+            Direction::Next if at + 1 < count.get() => self.select_spot(at + 1),
             Direction::Next => {}
-            Direction::Prev if at > 0 => self.select_comment(at - 1),
+            Direction::Prev if at > 0 => self.select_spot(at - 1),
             Direction::Prev => {
                 self.ui.reading.conversation = Viewpoint::Scrolled(Scroll::Top);
             }
@@ -825,7 +1139,7 @@ impl App {
         match self.focus() {
             Focus::List => self.step_rows(direction, 1),
             Focus::Main(Face::Ticket) => self.scroll_face(Face::Ticket, direction, SCROLL_STEP),
-            Focus::Main(Face::Conversation) => self.step_comment(direction),
+            Focus::Main(Face::Conversation) | Focus::Related => self.step_spot(direction),
         }
     }
 
@@ -834,7 +1148,8 @@ impl App {
 
         match self.focus() {
             Focus::List => self.step_rows(direction, half(self.ui.drawn.list_rows)),
-            Focus::Main(face) => {
+            Focus::Main(_) | Focus::Related => {
+                let face = self.facing();
                 let rows = self.ui.drawn.pane(face).rows;
                 self.scroll_face(face, direction, half(rows));
             }
@@ -854,12 +1169,12 @@ impl App {
             }
             (Focus::Main(Face::Ticket), Edge::Top) => self.ui.reading.ticket = Scroll::Top,
             (Focus::Main(Face::Ticket), Edge::Bottom) => self.ui.reading.ticket = Scroll::Bottom,
-            (Focus::Main(Face::Conversation), Edge::Top) => {
-                self.select_comment(0);
+            (Focus::Main(Face::Conversation) | Focus::Related, Edge::Top) => {
+                self.select_spot(0);
                 self.ui.reading.conversation = Viewpoint::Scrolled(Scroll::Top);
             }
-            (Focus::Main(Face::Conversation), Edge::Bottom) => {
-                self.select_comment(self.conversation().len().saturating_sub(1));
+            (Focus::Main(Face::Conversation) | Focus::Related, Edge::Bottom) => {
+                self.select_spot(self.spots().len().saturating_sub(1));
                 self.ui.reading.conversation = Viewpoint::Scrolled(Scroll::Bottom);
             }
         }
@@ -877,7 +1192,7 @@ impl App {
                     .line()
                     .unwrap_or(self.ui.drawn.ticket.scroll_max),
             ),
-            Focus::Main(Face::Conversation) => Some(self.conversation_position()),
+            Focus::Main(Face::Conversation) | Focus::Related => Some(self.spot_position()),
         }
     }
 
@@ -887,7 +1202,9 @@ impl App {
             Focus::Main(Face::Ticket) => {
                 self.ui.reading.ticket = index.map_or(Scroll::Top, Scroll::At);
             }
-            Focus::Main(Face::Conversation) => self.select_comment(index.unwrap_or(0)),
+            Focus::Main(Face::Conversation) | Focus::Related => {
+                self.select_spot(index.unwrap_or(0))
+            }
         }
     }
 
@@ -911,19 +1228,37 @@ impl App {
                 })
                 .collect(),
             Focus::Main(Face::Ticket) => self.ui.drawn.ticket_text.clone(),
-            Focus::Main(Face::Conversation) => {
-                let Some(detail) = self.open_detail() else {
-                    return Vec::new();
-                };
-                let threaded = detail.threaded_comments();
-
-                self.conversation()
-                    .iter()
-                    .filter_map(|&index| threaded.get(index))
-                    .map(|entry| comment_search_text(entry.comment))
-                    .collect()
-            }
+            Focus::Main(Face::Conversation) | Focus::Related => self.spot_texts(),
         }
+    }
+
+    fn spot_texts(&self) -> Vec<String> {
+        let Some(detail) = self.open_detail() else {
+            return Vec::new();
+        };
+        let related = self.related_rows();
+
+        self.spots()
+            .iter()
+            .map(|spot| match spot {
+                Spot::Ticket(_) | Spot::Pull(_) | Spot::Description(_) => related
+                    .iter()
+                    .find(|relative| relative.spot() == *spot)
+                    .map_or_else(String::new, |relative| match relative {
+                        Relative::Ticket(issue) => issue_search_text(issue),
+                        Relative::Pull(pull) => format!("{} {}", pull.name(), pull.title),
+                        Relative::Description(pull) => self
+                            .workspace
+                            .description_of(pull)
+                            .map_or_else(String::new, |loaded| loaded.details.body.clone()),
+                    }),
+                Spot::Comment(id) => detail
+                    .comments
+                    .iter()
+                    .find(|comment| comment.id == *id)
+                    .map_or_else(String::new, comment_search_text),
+            })
+            .collect()
     }
 
     pub fn focused_matches(&self, query: &str) -> Vec<usize> {
@@ -983,7 +1318,7 @@ impl App {
     }
 
     pub fn action_target(&self) -> Option<FocusedIssue> {
-        self.selected_issue().map(FocusedIssue::from_summary)
+        self.target_issue().map(FocusedIssue::from_summary)
     }
 }
 

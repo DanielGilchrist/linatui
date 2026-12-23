@@ -186,6 +186,13 @@ pub fn dim() -> Style {
     }
 }
 
+pub fn receded() -> Style {
+    match MODE.get().copied().unwrap_or(ColourMode::Ansi) {
+        ColourMode::Ansi => Style::reset().fg(Color::DarkGray),
+        ColourMode::Monochrome => Style::reset().add_modifier(Modifier::DIM),
+    }
+}
+
 pub fn reaction() -> Style {
     dim()
 }

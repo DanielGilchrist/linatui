@@ -1,4 +1,5 @@
 use super::{ApiCommand, ImageCommand, PlatformCommand, RuntimeCommand, StoreCommand};
+use crate::github::PullAddress;
 use crate::store::Account;
 
 #[derive(Debug, Clone)]
@@ -7,6 +8,7 @@ pub enum Effect {
     Store(StoreCommand),
     Platform(PlatformCommand),
     Image(ImageCommand),
+    LoadPullRequest(PullAddress),
     CheckAccount(Box<Account>),
 }
 

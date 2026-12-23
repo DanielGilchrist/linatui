@@ -2,7 +2,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::bindings::{
     Layer, COMMON, CONFIRM, CONVERSATION_KEYS, CTRL, GO_GROUP, INPUT, LIST_KEYS, MAIN_KEYS,
-    PANEL_KEYS, PICKER,
+    PANEL_KEYS, PICKER, RELATED_KEYS,
 };
 use super::keymap::{key_name, key_symbol};
 use crate::tui::focus::{Face, Focus};
@@ -104,6 +104,7 @@ fn layers(focus: Focus) -> &'static [Layer] {
         Focus::List => &[LIST_KEYS, COMMON],
         Focus::Main(Face::Ticket) => &[MAIN_KEYS, COMMON],
         Focus::Main(Face::Conversation) => &[CONVERSATION_KEYS, MAIN_KEYS, COMMON],
+        Focus::Related => &[RELATED_KEYS, MAIN_KEYS, COMMON],
     }
 }
 

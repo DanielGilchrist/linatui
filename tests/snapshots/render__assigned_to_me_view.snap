@@ -16,5 +16,5 @@ expression: "render_to_string(&mut app, 110, 16)"
 ╰────────────────────────────────────╯│ • Expected: steady 430°C                                             │
 ╭3 Inbox +2──────────────────────────╮│ • Actual: 470-480°C                                                  │
 │● DAN2-7    danniiee replied     10h││ • Suspect the flue damper is sticking open                           │
-╰──────────────────────────────1 of 3╯╰────────────────────────────────────────────────────────────16 more J↓╯
+╰──────────────────────────────1 of 3╯╰────────────────────────────────────────────────────────────15 more J↓╯
  enter read   space queue   m conversation   e edit status, priority…                               ? all keys

@@ -8,20 +8,40 @@ use super::markdown;
 use super::message::EncodeImage;
 use super::panels::{Panels, Query, Source, Tab};
 use super::render::image::{DrawnImage, EncodeFailure, Encoded, Loaded};
+use crate::api::PullRequest;
 use crate::api::{
     ImageUrl, IssueDetail, IssueFilter, IssueId, IssueNumber, IssueRef, IssueSummary,
     NotificationItem, NotificationTarget, Page, ParentIssue, SavedView, Session, StateOption,
     TargetRef, Team, TeamId, Timestamp, User,
 };
 use crate::api::{ViewId, ViewPreferences};
+use crate::github::{PullAddress, PullDetails, PullFailure};
 use crate::non_empty::NonEmpty;
 use crate::tui::feed::{Feed, FeedKey, FeedRequest, FeedStore, Marks};
 use std::collections::HashMap;
 
 const IMAGE_REFRESH: RefreshPolicy = RefreshPolicy::new(24 * 60 * 60, 7 * 24 * 60 * 60);
 const DETAIL_REFRESH: RefreshPolicy = RefreshPolicy::new(60, 7 * 24 * 60 * 60);
+const PULL_REFRESH: RefreshPolicy = RefreshPolicy::new(60, 7 * 24 * 60 * 60);
 const KEPT_DETAILS: usize = 60;
 const LOST_VIEW: &str = "This view was deleted, or you can't see it";
+
+pub struct LoadedPull {
+    pub details: PullDetails,
+    pub description: markdown::Rendered,
+}
+
+struct Kept {
+    detail: IssueDetail,
+    fetched_at: Timestamp,
+    standing: Standing,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    Current,
+    Outdated,
+}
 
 #[derive(Default)]
 pub struct RenderedDetail {
@@ -30,12 +50,6 @@ pub struct RenderedDetail {
 }
 
 impl RenderedDetail {
-    pub fn contains_image(&self, url: &ImageUrl) -> bool {
-        std::iter::once(&self.description)
-            .chain(self.comment_bodies.iter())
-            .any(|rendered| rendered.images.iter().any(|image| image.url == *url))
-    }
-
     pub fn render(detail: &IssueDetail) -> Self {
         let description = detail
             .description
@@ -66,7 +80,7 @@ pub struct WorkspaceData {
     shown: Option<IssueId>,
     detail: Remote<IssueDetail>,
     detail_markdown: RenderedDetail,
-    kept_details: Vec<(IssueDetail, Timestamp)>,
+    kept_details: Vec<Kept>,
     roots: Vec<IssueSummary>,
     pub states: Cache<TeamId, Remote<Vec<StateOption>>>,
     pub members: Cache<TeamId, Remote<Vec<User>>>,
@@ -76,6 +90,7 @@ pub struct WorkspaceData {
     pub recently_viewed: Vec<IssueSummary>,
     images: ImageStore,
     expanded_images: HashSet<ImageUrl>,
+    pulls: Cache<PullAddress, Remote<LoadedPull>>,
 }
 
 pub type ImageStore = Cache<ImageUrl, Remote<Loaded>>;
@@ -101,6 +116,7 @@ impl WorkspaceData {
             recently_viewed: Vec::new(),
             images: ImageStore::default(),
             expanded_images: HashSet::new(),
+            pulls: Cache::default(),
         }
     }
 
@@ -120,35 +136,68 @@ impl WorkspaceData {
         let kept = self
             .kept_details
             .iter()
-            .position(|(detail, _)| Some(&detail.id) == self.shown.as_ref());
+            .position(|kept| Some(&kept.detail.id) == self.shown.as_ref());
 
         if let Some(at) = kept {
-            let (detail, fetched_at) = self.kept_details.remove(at);
+            let Kept {
+                detail,
+                fetched_at,
+                standing,
+            } = self.kept_details.remove(at);
             self.place_detail(detail, fetched_at);
+
+            if standing == Standing::Outdated {
+                self.detail.mark_stale();
+            }
         }
     }
 
     fn keep_shown(&mut self) {
         let fetched_at = self.detail.fetched_at();
+        let standing = match &self.detail {
+            Remote::Ready { .. } => Standing::Current,
+            Remote::Missing
+            | Remote::Loading
+            | Remote::Stale { .. }
+            | Remote::Revalidating { .. }
+            | Remote::Failed { .. } => Standing::Outdated,
+        };
 
         if let Some(detail) = self.detail.value().cloned() {
-            self.keep_detail(detail, fetched_at);
+            self.keep_detail(Kept {
+                detail,
+                fetched_at,
+                standing,
+            });
         }
 
         self.detail = Remote::default();
     }
 
-    fn keep_detail(&mut self, detail: IssueDetail, fetched_at: Timestamp) {
-        self.kept_details.retain(|(kept, _)| kept.id != detail.id);
-        self.kept_details.push((detail, fetched_at));
+    fn keep_detail(&mut self, kept: Kept) {
+        self.kept_details
+            .retain(|other| other.detail.id != kept.detail.id);
+        self.kept_details.push(kept);
 
         if self.kept_details.len() > KEPT_DETAILS {
             self.kept_details.remove(0);
         }
     }
 
-    pub fn forget_detail(&mut self, id: &IssueId) {
-        self.kept_details.retain(|(kept, _)| kept.id != *id);
+    pub fn known_detail(&self, id: &IssueId) -> Option<&IssueDetail> {
+        self.kept_details
+            .iter()
+            .map(|kept| &kept.detail)
+            .chain(self.detail.value())
+            .find(|detail| detail.id == *id)
+    }
+
+    pub fn outdate_detail(&mut self, id: &IssueId) {
+        for kept in &mut self.kept_details {
+            if kept.detail.id == *id {
+                kept.standing = Standing::Outdated;
+            }
+        }
     }
 
     pub fn set_detail(&mut self, detail: IssueDetail, now: Timestamp) -> bool {
@@ -159,7 +208,11 @@ impl WorkspaceData {
         if is_shown {
             self.place_detail(detail, now);
         } else {
-            self.keep_detail(detail, now);
+            self.keep_detail(Kept {
+                detail,
+                fetched_at: now,
+                standing: Standing::Current,
+            });
         }
 
         is_shown
@@ -169,10 +222,27 @@ impl WorkspaceData {
         self.detail_markdown = RenderedDetail::render(&detail);
         self.detail.set(detail, fetched_at);
 
+        let on_screen = self.images_on_screen();
+        self.images.retain(|url, _| on_screen.contains(url));
+        self.expanded_images.retain(|url| on_screen.contains(url));
+    }
+
+    fn images_on_screen(&self) -> HashSet<ImageUrl> {
         let rendered = &self.detail_markdown;
-        self.images.retain(|url, _| rendered.contains_image(url));
-        self.expanded_images
-            .retain(|url| rendered.contains_image(url));
+        let in_pulls = self
+            .detail
+            .value()
+            .into_iter()
+            .flat_map(|detail| &detail.pull_requests)
+            .filter_map(|pull| self.description_of(pull))
+            .map(|loaded| &loaded.description);
+
+        std::iter::once(&rendered.description)
+            .chain(&rendered.comment_bodies)
+            .chain(in_pulls)
+            .flat_map(|body| &body.images)
+            .map(|image| image.url.clone())
+            .collect()
     }
 
     pub fn begin_detail_access(&mut self, now: Timestamp) -> Option<IssueRef> {
@@ -201,6 +271,18 @@ impl WorkspaceData {
 
         for kept in self.roots.iter_mut().chain(&mut self.recently_viewed) {
             kept.catch_up(issues);
+        }
+
+        let kept_details = self.kept_details.iter_mut().map(|kept| &mut kept.detail);
+
+        for relative in self
+            .detail
+            .value_mut()
+            .into_iter()
+            .chain(kept_details)
+            .flat_map(IssueDetail::family_mut)
+        {
+            relative.catch_up(issues);
         }
 
         let wanted: Vec<IssueNumber> = self
@@ -248,6 +330,7 @@ impl WorkspaceData {
             recently_viewed: _,
             images,
             expanded_images: _,
+            pulls: _,
         } = self;
 
         session.cancel();
@@ -277,6 +360,62 @@ impl WorkspaceData {
 
     pub fn detail_markdown(&self) -> &RenderedDetail {
         &self.detail_markdown
+    }
+
+    pub fn pull(&self, address: &PullAddress) -> Option<&Remote<LoadedPull>> {
+        self.pulls.get(address)
+    }
+
+    pub fn description_of(&self, pull: &PullRequest) -> Option<&LoadedPull> {
+        self.pull(&pull.on_github()?)?
+            .value()
+            .filter(|loaded| !loaded.description.lines.is_empty())
+    }
+
+    pub fn begin_pull(&mut self, address: &PullAddress, now: Timestamp) -> bool {
+        self.pulls
+            .get_or_default(address)
+            .begin_access(now, &PULL_REFRESH)
+    }
+
+    pub fn reload_pull(&mut self, address: &PullAddress) -> bool {
+        let cell = self.pulls.get_or_default(address);
+        let is_idle = !cell.in_flight();
+
+        if is_idle {
+            cell.begin();
+        }
+
+        is_idle
+    }
+
+    pub fn settle_pull(
+        &mut self,
+        address: &PullAddress,
+        outcome: Result<PullDetails, PullFailure>,
+        now: Timestamp,
+    ) {
+        let Some(cell) = self.pulls.get_mut(address) else {
+            return;
+        };
+
+        match outcome {
+            Ok(details) => {
+                let description = markdown::render(&details.body, Style::default());
+                cell.set(
+                    LoadedPull {
+                        details,
+                        description,
+                    },
+                    now,
+                );
+            }
+            Err(failure) => cell.fail(failure.to_string()),
+        }
+    }
+
+    pub fn pulls_in_flight(&self) -> bool {
+        self.pulls.iter().any(|(_, cell)| cell.in_flight())
     }
 
     pub fn images_in_flight(&self) -> bool {
@@ -351,7 +490,7 @@ impl WorkspaceData {
     }
 
     pub fn begin_image(&mut self, url: &ImageUrl, now: Timestamp) -> bool {
-        if !self.detail_markdown.contains_image(url) {
+        if !self.images_on_screen().contains(url) {
             return false;
         }
 

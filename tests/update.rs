@@ -7,9 +7,9 @@ use items::{base_issue, base_notification as notification};
 use linear_tui::api::fixture::FixtureClient;
 use linear_tui::api::prelude::*;
 use linear_tui::api::{
-    CommentId, Cursor, GroupBy, IssueId, IssueRef, IssueSummary, Label, LabelId, Order,
-    OrderDirection, Page, Reaction, ReactionId, ReactionTarget, Rgb, SortBy, StateId, StateType,
-    TeamId, Timestamp, UserId, ViewId,
+    CommentId, Cursor, GroupBy, IssueId, IssueRef, IssueSummary, Label, LabelChange, LabelId,
+    Order, OrderDirection, Page, Reaction, ReactionId, ReactionTarget, Rgb, SortBy, StateId,
+    StateType, TeamId, Timestamp, UserId, ViewId,
 };
 use linear_tui::api::{Credential, ImageFetchError, ImageUrl, IssueUpdate, OAuthToken, Priority};
 use linear_tui::store::Account;
@@ -22,7 +22,7 @@ use linear_tui::tui::comments::Compose;
 use linear_tui::tui::event::Redraw;
 use linear_tui::tui::feed::{Feed, FeedKey, FeedRequest};
 use linear_tui::tui::focus::{Direction, Face, Focus, Reveal};
-use linear_tui::tui::issue_edit::PickerKind;
+use linear_tui::tui::issue_edit::{LabelResults, Labels, PickerKind};
 use linear_tui::tui::message::{
     ApiCommand, Commands, Effect, Effects, FailureTarget, FeedPayload, ImageCommand, ImageFailure,
     Message, PlatformCommand, RequestError, RuntimeCommand, StoreCommand,
@@ -311,7 +311,11 @@ fn checked_keys(commands: Commands) -> TestResult<Vec<String>> {
         .into_iter()
         .filter_map(|effect| match effect {
             Effect::CheckAccount(account) => Some(account.workspace_key),
-            Effect::Api(_) | Effect::Store(_) | Effect::Platform(_) | Effect::Image(_) => None,
+            Effect::Api(_)
+            | Effect::Store(_)
+            | Effect::Platform(_)
+            | Effect::LoadPullRequest(_)
+            | Effect::Image(_) => None,
         })
         .collect())
 }
@@ -2321,16 +2325,44 @@ fn labels_overlay_toggles_a_batch_then_submits_once() -> TestResult {
     let command = handle_key(&mut app, press(KeyCode::Enter))?;
     match command {
         Some(Effect::Api(ApiCommand::UpdateIssue {
-            update: IssueUpdate::Labels(ids),
+            update: IssueUpdate::Labels(change),
             ..
         })) => assert_eq!(
-            ids,
-            vec![LabelId::from_raw("lbl_oven"), LabelId::from_raw("lbl_bug")]
+            change,
+            LabelChange {
+                added: vec![LabelId::from_raw("lbl_oven"), LabelId::from_raw("lbl_bug")],
+                removed: Vec::new(),
+            }
         ),
         other => return Err(format!("expected UpdateIssue labels, got {other:?}").into()),
     }
 
     assert!(app.labels().is_none(), "submit closes the overlay");
+
+    Ok(())
+}
+
+#[test]
+fn submitting_labels_names_only_what_changed() -> TestResult {
+    let mut labels = Labels::new(
+        IssueId::from_raw("i1"),
+        "DAN-1".into(),
+        vec![label("lbl_kept", "kept"), label("lbl_oven", "oven")],
+    );
+    assert_eq!(labels.change(), None);
+
+    labels.results = LabelResults::Loaded(vec![label("lbl_oven", "oven"), label("lbl_bug", "bug")]);
+    labels.toggle_highlighted();
+    labels.state.select(Some(1));
+    labels.toggle_highlighted();
+
+    assert_eq!(
+        labels.change(),
+        Some(LabelChange {
+            added: vec![LabelId::from_raw("lbl_bug")],
+            removed: vec![LabelId::from_raw("lbl_oven")],
+        })
+    );
 
     Ok(())
 }

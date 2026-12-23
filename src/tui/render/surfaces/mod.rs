@@ -1,6 +1,7 @@
 pub mod footer;
 pub mod main_pane;
 pub mod panels;
+pub(crate) mod window;
 
 use ratatui::widgets::{Block, BorderType, Padding};
 

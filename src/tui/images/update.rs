@@ -2,11 +2,12 @@ use crossterm::event::KeyEvent;
 use ratatui::layout::Size;
 
 use super::{ImageInput, ImageView};
-use crate::api::ImageUrl;
+use crate::api::{ImageUrl, PullRequest};
 use crate::tui::app::App;
 use crate::tui::focus::Direction;
 use crate::tui::message::{Commands, Effect, Effects, ImageCommand, ImageFailure};
 use crate::tui::overlay::Overlay;
+use crate::tui::related::Relative;
 use crate::tui::render::image::{EncodeFailure, Encoded};
 use crate::tui::update::Outcome;
 
@@ -56,7 +57,31 @@ fn selected_comment_urls(app: &App, index: usize) -> Vec<ImageUrl> {
     )
 }
 
+fn highlighted_pull(app: &App) -> Option<&PullRequest> {
+    match app.highlighted()? {
+        Relative::Pull(pull) | Relative::Description(pull) => Some(pull),
+        Relative::Ticket(_) => None,
+    }
+}
+
+fn pull_urls(app: &App, pull: &PullRequest) -> Vec<ImageUrl> {
+    urls_of(
+        app.workspace
+            .description_of(pull)
+            .map(|loaded| &loaded.description)
+            .into_iter(),
+    )
+}
+
 pub(crate) fn toggle_targets(app: &App) -> Vec<ImageUrl> {
+    if let Some(pull) = highlighted_pull(app) {
+        return if app.is_unfolded(Relative::Description(pull)) {
+            pull_urls(app, pull)
+        } else {
+            Vec::new()
+        };
+    }
+
     match app.comment_cursor() {
         Some(index) => selected_comment_urls(app, index),
         None => urls_of(std::iter::once(
@@ -66,6 +91,10 @@ pub(crate) fn toggle_targets(app: &App) -> Vec<ImageUrl> {
 }
 
 pub(crate) fn gallery_urls(app: &App) -> Vec<ImageUrl> {
+    if let Some(pull) = highlighted_pull(app) {
+        return pull_urls(app, pull);
+    }
+
     let rendered = app.workspace.detail_markdown();
 
     match app.comment_cursor() {

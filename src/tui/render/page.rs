@@ -40,7 +40,8 @@ pub struct Sizing<'a> {
 pub struct Page {
     pub width: usize,
     pub lines: Vec<Line<'static>>,
-    pub comments: Vec<(usize, usize)>,
+    pub spots: Vec<(usize, usize)>,
+    pub highlighted: Option<usize>,
     placed: Vec<Placed>,
 }
 
@@ -53,7 +54,8 @@ impl Page {
         Self {
             width,
             lines: Vec::new(),
-            comments: Vec::new(),
+            spots: Vec::new(),
+            highlighted: None,
             placed: Vec::new(),
         }
     }
@@ -153,6 +155,22 @@ impl Page {
             .collect();
 
         frame.render_widget(Paragraph::new(shown), area);
+
+        let row = self
+            .highlighted
+            .and_then(|line| line.checked_sub(from))
+            .filter(|row| *row < usize::from(area.height));
+
+        if let Some(row) = row {
+            frame.buffer_mut().set_style(
+                Rect {
+                    y: area.y.saturating_add(saturating_u16(row)),
+                    height: 1,
+                    ..area
+                },
+                theme::selected(),
+            );
+        }
 
         self.placed
             .iter()

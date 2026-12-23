@@ -9,6 +9,7 @@ use crate::tui::images::{gallery_urls, toggle_targets};
 use crate::tui::panels::{
     arrivals, order_of, unseen, Arrival, Branch, Finished, Limit, Listing, Row, Source,
 };
+use crate::tui::related::Relative;
 use crate::tui::status::Status;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +164,10 @@ impl<'a> Guide<'a> {
     }
 
     fn issue(&self) -> Option<&'a IssueSummary> {
-        self.app.held_issue().or_else(|| self.row()?.issue())
+        match self.app.highlighted() {
+            Some(relative) => relative.ticket(),
+            None => self.app.held_issue().or_else(|| self.row()?.issue()),
+        }
     }
 
     pub fn arrivals(&self) -> &[Arrival] {
@@ -226,7 +230,9 @@ impl<'a> Guide<'a> {
         let app = self.app;
         let label = match app.way_back()? {
             WayBack::StopFinding => "stop finding".into(),
-            WayBack::LeaveMain => format!("back to {}", app.workspace.title_of(app.here())),
+            WayBack::PreviousTicket | WayBack::LeaveMain => {
+                format!("back to {}", app.behind_name())
+            }
             WayBack::Unzoom => "leave full screen".into(),
             WayBack::ClosePeek => "close it".into(),
         };
@@ -237,6 +243,7 @@ impl<'a> Guide<'a> {
     pub fn here(&self) -> Here {
         match self.app.focus() {
             Focus::Main(face) => self.in_main(face),
+            Focus::Related => self.in_related(),
             Focus::List => self.in_list(),
         }
     }
@@ -276,7 +283,7 @@ impl<'a> Guide<'a> {
             prominent(moves),
             prominent(self.entry(Action::Reply, "reply")),
             early_react,
-            prominent(self.entry(Action::SwapFace, other_face(face))),
+            prominent(self.entry(Action::SwapFace, self.swap_label(face))),
             prominent(self.entry(Action::Comment, "comment")),
             self.entry(Action::ToggleQueued, self.queue_label()),
             self.entry(Action::EditComment, "edit your comment"),
@@ -295,6 +302,75 @@ impl<'a> Guide<'a> {
                 Face::Ticket => identifier,
                 Face::Conversation => format!("{identifier} conversation"),
             },
+            entries: entries.into_iter().flatten().collect(),
+        }
+    }
+
+    fn swap_label(&self, face: Face) -> &'static str {
+        if face == Face::Ticket && self.app.shows_only_related() {
+            "related"
+        } else {
+            other_face(face)
+        }
+    }
+
+    fn in_related(&self) -> Here {
+        let target = self
+            .app
+            .highlighted()
+            .map_or_else(|| "this".to_string(), Relative::name);
+        let open = self
+            .app
+            .held_issue()
+            .map_or("This", |issue| issue.identifier.as_str());
+        let highlighted = self.app.highlighted();
+        let enter = match highlighted {
+            Some(folds @ (Relative::Pull(_) | Relative::Description(_))) => {
+                if self.app.is_unfolded(folds) {
+                    "hide"
+                } else {
+                    "show"
+                }
+            }
+            Some(Relative::Ticket(_)) | None => "open",
+        };
+        let linked = highlighted.map_or_else(|| "this".to_string(), Relative::link_name);
+        let links = [
+            self.entry(Action::OpenInBrowser, format!("open {linked} in browser")),
+            self.entry(Action::YankUrl, format!("copy link to {linked}")),
+        ];
+        let ([early_browser, early_copy], [browser, copy]) = match highlighted {
+            Some(Relative::Pull(_) | Relative::Description(_)) => {
+                (links.map(prominent), [None, None])
+            }
+            Some(Relative::Ticket(_)) | None => ([None, None], links),
+        };
+        let entries = [
+            prominent(self.way_back()),
+            prominent(self.pair(
+                "move",
+                [
+                    (Action::SelectNext, "next"),
+                    (Action::SelectPrev, "previous"),
+                ],
+            )),
+            prominent(self.entry(Action::EnterMain, format!("{enter} {target}"))),
+            early_browser,
+            early_copy,
+            prominent(self.entry(
+                Action::ToggleQueued,
+                format!("{} {target}", self.queue_label()),
+            )),
+            prominent(self.entry(Action::Edit, format!("edit {target}"))),
+            prominent(self.entry(Action::SwapFace, other_face(Face::Conversation))),
+            self.entry(Action::Comment, format!("comment on {target}")),
+            browser,
+            copy,
+            self.entry(Action::Reload, "reload"),
+        ];
+
+        Here {
+            name: format!("{open} related"),
             entries: entries.into_iter().flatten().collect(),
         }
     }
@@ -367,7 +443,8 @@ impl<'a> Guide<'a> {
                     (Action::NextTab, "next tab"),
                 ],
             ),
-            self.entry(Action::EnterMain, "into the main panel"),
+            self.entry(Action::EnterMain, "into the main panel")
+                .filter(|_| self.app.focus() == Focus::List),
             self.way_back(),
             self.entry(Action::SwapFace, "flip ticket / conversation"),
             self.pair(
@@ -479,7 +556,10 @@ impl<'a> Guide<'a> {
             Action::NextTab | Action::PrevTab => {
                 acts_if(panels.tabs(panels.current()).len() > 1, Unused)
             }
-            Action::EnterMain => acts_if(app.focus() == Focus::List && has_issue(), Unused),
+            Action::EnterMain => acts_if(
+                app.focus() == Focus::Related || (app.focus() == Focus::List && has_issue()),
+                Unused,
+            ),
             Action::ScrollMainDown | Action::ScrollMainUp
                 if app.focus() != Focus::List || !has_issue() =>
             {
@@ -488,7 +568,7 @@ impl<'a> Guide<'a> {
             Action::ScrollMainDown | Action::ScrollMainUp => {
                 acts_if(app.shows_both(), Declines(Status::MainHidden))
             }
-            Action::SwapFace => acts_if(has_issue(), Unused),
+            Action::SwapFace => acts_if(has_issue() || app.focus() == Focus::Related, Unused),
             Action::Back => acts_if(app.way_back().is_some(), Silent),
             Action::KeepTab => acts_if(panels.is_peeking(), Unused),
             Action::GoToNew => acts_if(!self.arrivals().is_empty(), NotYet(Status::NothingNew)),
@@ -520,7 +600,7 @@ impl<'a> Guide<'a> {
             Action::Find => {
                 let has_text = match app.focus() {
                     Focus::List => !self.selection().listing.rows.is_empty(),
-                    Focus::Main(_) => !app.focused_row_texts().is_empty(),
+                    Focus::Main(_) | Focus::Related => !app.focused_row_texts().is_empty(),
                 };
 
                 acts_if(has_text, Declines(Status::NothingToSearch))
@@ -534,15 +614,23 @@ impl<'a> Guide<'a> {
                 *source == Source::Recent && !app.workspace.recently_viewed.is_empty(),
                 Unused,
             ),
+            Action::OpenInBrowser | Action::YankUrl => acts_if(
+                app.target_url().is_some(),
+                Declines(Status::NeedHighlightedIssue),
+            ),
             Action::ToggleQueued
-            | Action::OpenInBrowser
-            | Action::YankUrl
             | Action::Edit
             | Action::SetStatus
             | Action::Assign
             | Action::SetPriority
             | Action::SetLabels
-            | Action::Comment => acts_if(has_issue(), Declines(Status::NeedHighlightedIssue)),
+            | Action::Comment => acts_if(
+                has_issue(),
+                Declines(match app.highlighted() {
+                    Some(Relative::Pull(_) | Relative::Description(_)) => Status::NotATicket,
+                    Some(Relative::Ticket(_)) | None => Status::NeedHighlightedIssue,
+                }),
+            ),
             Action::Reply => acts_if(
                 app.selected_comment().is_some(),
                 Declines(Status::NoComments),
@@ -550,6 +638,7 @@ impl<'a> Guide<'a> {
             Action::EditComment | Action::DeleteComment => self.own_comment(),
             Action::React => acts_if(
                 app.open_detail().is_some()
+                    && app.focus() != Focus::Related
                     && (app.focus() != Focus::Main(Face::Conversation)
                         || app.selected_comment().is_some()),
                 Unused,

@@ -38,6 +38,7 @@ keys, messages ──▶ update(&mut App) ──▶ Commands ──▶ run (netw
 - `src/api/model`: domain types. No GraphQL (except the id conversion in `id.rs`), no ratatui.
 - `src/api/queries`, `src/api/client`: cynic fragments and the live client. GraphQL shapes stop at `client/map.rs`.
 - `src/api/fixture`: the offline client behind the same traits. A new API method gets a fixture implementation.
+- `src/github.rs`: asks the `gh` command about linked pull requests.
 - `src/tui/update`, `*/update.rs`: handle keys and messages, and return `Commands`.
 - `src/tui/run`: carries commands out. `run/session.rs` owns logins and switching workspace, `run/screen.rs` writes to the terminal and keeps rows aligned around emoji.
 - `src/tui/render`: draws.
@@ -142,7 +143,7 @@ No `#[allow]` or `#[expect]`, except for raw colours in `render/theme.rs` and in
 
 ## Interface
 
-- `j`/`k` stay in the current panel, `enter` opens the ticket and `m` the conversation from every list, and `esc` goes back to exactly where the user was. A key means the same thing everywhere.
+- `j`/`k` stay in the current panel, `enter` opens the ticket and `m` the conversation from every list, and `esc` goes back to exactly where the user was. The one exception: a sub-issue opened from its neighbour replaces it, so `esc` goes to their parent. A key means the same thing everywhere.
 - Colours come from `render::theme`, and `clippy.toml` denies raw ones elsewhere. Colour never carries a state alone: everything reads in monochrome.
 - Our own symbols are ones every terminal draws one column wide. Reactions are the only emoji the app adds itself.
 - Messages say what happened or what a key does, in the fewest words.

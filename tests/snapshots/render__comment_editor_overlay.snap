@@ -22,5 +22,5 @@ expression: "render_to_string(&mut app, 90, 22)"
 ╰────────────────────────────────────╯│                                                  │
 ╭3 Inbox +2──────────────────────────╮│ Checklist                                        │
 │● DAN2-7    danniiee replied     10h││                                                  │
-╰──────────────────────────────1 of 3╯╰esc back to Assigned────────────────────14 more j↓╯
+╰──────────────────────────────1 of 3╯╰esc back to Assigned────────────────────13 more j↓╯
  C-s post   enter newline   ↑/↓/←/→ move   esc cancel

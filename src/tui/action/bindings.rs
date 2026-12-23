@@ -63,6 +63,8 @@ pub const MAIN_KEYS: Layer = &[
     (Action::React, &[Char('+')]),
 ];
 
+pub const RELATED_KEYS: Layer = &[(Action::EnterMain, &[Enter, Char('l'), Right])];
+
 pub const CONVERSATION_KEYS: Layer = &[
     (Action::Reply, &[Char('r')]),
     (Action::EditComment, &[Char('e')]),

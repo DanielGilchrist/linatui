@@ -28,6 +28,7 @@ use super::search;
 use super::spinner::Spinner;
 use super::workspace::WorkspaceData;
 use crate::api::Timestamp;
+use surfaces::main_pane::Setting;
 
 const NARROW: u16 = 84;
 const SHORT: u16 = 46;
@@ -69,7 +70,7 @@ pub struct Drawn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DrawnConversation {
     pub pane: Pane,
-    pub comments: Vec<(usize, usize)>,
+    pub spots: Vec<(usize, usize)>,
 }
 
 impl Drawn {
@@ -94,7 +95,7 @@ fn arrange(app: &App, body: Rect) -> Arrangement {
     if !app.shows_both() {
         return match app.focus() {
             Focus::List => Arrangement::ListOnly(body),
-            Focus::Main(_) => Arrangement::MainOnly(body),
+            Focus::Main(_) | Focus::Related => Arrangement::MainOnly(body),
         };
     }
 
@@ -120,14 +121,18 @@ pub fn render(app: &mut App, frame: &mut Frame) {
 
     match arrange(app, body) {
         Arrangement::ListOnly(list) => surfaces::panels::render(app, frame, list),
-        Arrangement::MainOnly(main) => surfaces::main_pane::render(app, frame, main),
+        Arrangement::MainOnly(main) => render_main(app, frame, body, main),
         Arrangement::Both { list, main } => {
             surfaces::panels::render(app, frame, list);
-            surfaces::main_pane::render(app, frame, main);
+            render_main(app, frame, body, main);
         }
     }
 
     render_footer(app, frame, footer);
+
+    if app.previous_ticket().is_some() && overlay_view(app.overlay()).is_some() {
+        frame.buffer_mut().set_style(body, theme::receded());
+    }
 
     let in_flight = app.overlay_in_flight();
     let mut overlay = app.take_overlay();
@@ -135,6 +140,13 @@ pub fn render(app: &mut App, frame: &mut Frame) {
 
     app.set_overlay(overlay);
     app.ui.drawn.images.extend(drawn);
+}
+
+fn render_main(app: &mut App, frame: &mut Frame, body: Rect, main: Rect) {
+    match surfaces::window::float(app, frame, body, main) {
+        Some(window) => surfaces::main_pane::render(app, frame, window, Setting::Floating),
+        None => surfaces::main_pane::render(app, frame, main, Setting::Docked),
+    }
 }
 
 pub(crate) struct OverlayData<'a> {
@@ -174,6 +186,19 @@ pub(crate) trait OverlayView {
 
 pub(crate) fn clear(frame: &mut Frame, area: Rect) -> Rect {
     frame.render_widget(ratatui::widgets::Clear, area);
+
+    if let Some(edge) = area.x.checked_sub(1) {
+        for y in area.top()..area.bottom() {
+            let cut = frame
+                .buffer_mut()
+                .cell_mut((edge, y))
+                .filter(|cell| format::width(cell.symbol()) > 1);
+
+            if let Some(cell) = cut {
+                cell.set_symbol(" ");
+            }
+        }
+    }
 
     area
 }
@@ -336,5 +361,33 @@ fn footer_hint(app: &App, guide: &Guide) -> surfaces::footer::FooterLeft {
                 .filter(Entry::in_footer)
                 .collect(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::{backend::TestBackend, Terminal};
+
+    use super::*;
+
+    #[test]
+    fn a_wide_character_cut_by_a_box_leaves_no_half_behind(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut terminal = Terminal::new(TestBackend::new(6, 1))?;
+
+        terminal.draw(|frame| {
+            frame.buffer_mut().set_string(0, 0, "a🚀🚀", theme::TEXT);
+            clear(frame, Rect::new(4, 0, 2, 1));
+        })?;
+
+        let shown: Vec<&str> = (0..6)
+            .filter_map(|x| terminal.backend().buffer().cell((x, 0)))
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert_eq!(shown.first(), Some(&"a"));
+        assert_eq!(shown.get(1), Some(&"🚀"));
+        assert_eq!(shown.get(3..), Some([" ", " ", " "].as_slice()));
+
+        Ok(())
     }
 }

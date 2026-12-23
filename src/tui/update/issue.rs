@@ -12,16 +12,16 @@ pub(crate) fn clear_recent(app: &mut App) {
 }
 
 pub(crate) fn open_in_browser(app: &App) -> Effects {
-    app.action_target()
-        .map(|target| Effect::Platform(PlatformCommand::OpenUrl(target.url)))
+    app.target_url()
+        .map(|url| Effect::Platform(PlatformCommand::OpenUrl(url.to_string())))
         .into()
 }
 
 pub(crate) fn yank_url(app: &App) -> Report {
-    match app.action_target() {
-        Some(target) => Report::with_status(
+    match app.target_url() {
+        Some(url) => Report::with_status(
             Effects::one(Effect::Platform(PlatformCommand::CopyToClipboard(
-                target.url,
+                url.to_string(),
             ))),
             Status::CopiedUrl,
         ),

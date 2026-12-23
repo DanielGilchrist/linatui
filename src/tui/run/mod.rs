@@ -21,6 +21,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::Semaphore;
 
 use crate::api::{Credential, ImageUrl, LinearApi, Timestamp};
+use crate::github::{self, PullAddress, PullFailure};
 use crate::store::{
     AccountsFile, MemoryFile, MemoryNotSaved, MemoryStore, OpenedAccounts, SavedMemory, SetupFile,
     StateDir,
@@ -324,10 +325,19 @@ pub async fn settle(app: &mut App, api: &dyn LinearApi, commands: Commands) {
 
     while let Some(Commands::Effects(effects)) = waiting.pop() {
         for effect in effects {
-            if let Effect::Api(command) = effect {
-                let message = api::execute(api, command).await;
-                waiting.push(update::apply(app, message));
-            }
+            let message = match effect {
+                Effect::Api(command) => api::execute(api, command).await,
+                Effect::LoadPullRequest(address) => Message::PullRequestLoaded {
+                    address,
+                    outcome: Err(PullFailure::Offline),
+                },
+                Effect::Store(_)
+                | Effect::Platform(_)
+                | Effect::Image(_)
+                | Effect::CheckAccount(_) => continue,
+            };
+
+            waiting.push(update::apply(app, message));
         }
     }
 }
@@ -378,6 +388,7 @@ fn run_effect(rt: &mut Runtime, effect: Effect) {
         }
         Effect::Platform(command) => dispatch_platform(rt.platform, &rt.tx, command),
         Effect::Image(command) => dispatch_image(rt, command),
+        Effect::LoadPullRequest(address) => dispatch_pull(rt.platform, &rt.tx, address),
         Effect::CheckAccount(account) => dispatch_check(rt, *account),
     }
 }
@@ -583,6 +594,15 @@ async fn fetch_image(api: &dyn LinearApi, url: ImageUrl) -> Message {
     }
 }
 
+fn dispatch_pull(platform: Platform, tx: &Tx, address: PullAddress) {
+    let tx = tx.clone();
+
+    tokio::spawn(async move {
+        let outcome = github::fetch(platform.github, &address).await.map(Box::new);
+        let _ = tx.send((Lane::Host, Message::PullRequestLoaded { address, outcome }));
+    });
+}
+
 fn dispatch_platform(platform: Platform, tx: &Tx, command: PlatformCommand) {
     let tx = tx.clone();
 
@@ -779,6 +799,31 @@ mod tests {
             !is_stale(lane, rt.generation),
             "an account fact is not connection-scoped, so a bump cannot drop it"
         );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_without_gh_settles_even_after_a_generation_bump() -> TestResult {
+        let (mut rt, mut rx, _dir) = runtime_with(Platform::broken())?;
+        let address =
+            PullAddress::parse("https://github.com/dans-donuts/oven/pull/7").ok_or("an address")?;
+
+        run_effect(&mut rt, Effect::LoadPullRequest(address.clone()));
+        rt.generation = rt.generation.next();
+
+        let (lane, message) = rx.recv().await.ok_or("a reply")?;
+        let Message::PullRequestLoaded {
+            address: answered,
+            outcome,
+        } = message
+        else {
+            return Err("a pull request reply".into());
+        };
+
+        assert_eq!(answered, address);
+        assert_eq!(outcome, Err(PullFailure::NotInstalled));
+        assert!(!is_stale(lane, rt.generation));
 
         Ok(())
     }

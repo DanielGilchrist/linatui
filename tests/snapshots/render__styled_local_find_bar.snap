@@ -108,8 +108,8 @@ expression: "render_styled_to_string(&mut app, 100, 14)"
     [42] fg=Some(Reset) bg=Some(Reset) mod=NONE "Expected: steady "
     [59] fg=Some(Green) bg=Some(Reset) mod=NONE "430°C"
     [99] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-╰──────────────────────────────1 of 3╯╰──────────────────────────────────────────────────19 more J↓╯
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "╰──────────────────────────────1 of 3╯╰──────────────────────────────────────────────────19 more "
+╰──────────────────────────────1 of 3╯╰──────────────────────────────────────────────────18 more J↓╯
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "╰──────────────────────────────1 of 3╯╰──────────────────────────────────────────────────18 more "
     [97] fg=Some(Yellow) bg=Some(Reset) mod=DIM "J"
     [98] fg=Some(Reset) bg=Some(Reset) mod=DIM "↓╯"
  Search  oven    1 matches   enter select   esc cancel

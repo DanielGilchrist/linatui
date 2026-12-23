@@ -17,6 +17,7 @@ pub mod panels;
 pub mod platform;
 pub mod problems;
 pub mod reactions;
+pub mod related;
 pub mod render;
 pub mod run;
 pub mod search;

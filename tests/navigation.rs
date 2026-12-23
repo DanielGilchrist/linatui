@@ -8,20 +8,24 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use home::{clock, open_home, settle_shown};
 use items::{base_issue, base_notification};
 use linear_tui::api::fixture::FixtureClient;
+use linear_tui::api::PullRequestState;
 use linear_tui::api::{
-    Credential, Cursor, IssueId, IssueSummary, NotificationId, NotificationItem, OAuthToken, Page,
-    ParentIssue, Priority, SortBy, StateType, Timestamp, WorkflowState,
+    Credential, Cursor, IssueId, IssueRef, IssueSummary, NotificationId, NotificationItem,
+    OAuthToken, Page, ParentIssue, Priority, SortBy, StateType, Timestamp, WorkflowState,
 };
+use linear_tui::github::{Checks, PullAddress, PullDetails, PullFailure};
 use linear_tui::store::Account;
 use linear_tui::tui::action::{Action, Entry, GO_GROUP};
 use linear_tui::tui::app::App;
 use linear_tui::tui::feed::FeedRequest;
-use linear_tui::tui::focus::{Direction, Face, Focus};
+use linear_tui::tui::focus::{Direction, Face, Focus, Reveal};
 use linear_tui::tui::message::{
-    ApiCommand, Commands, Effect, FailureTarget, FeedPayload, Message, RequestError, StoreCommand,
+    ApiCommand, Commands, Effect, FailureTarget, FeedPayload, ImageCommand, Message,
+    PlatformCommand, RequestError, StoreCommand,
 };
 use linear_tui::tui::overlay::{Help, Overlay};
 use linear_tui::tui::panels::{arrivals, unseen, Memory, Panels, RowKey, Setup, Source};
+use linear_tui::tui::related::Relative;
 use linear_tui::tui::render_to_string;
 use linear_tui::tui::run::settle;
 use linear_tui::tui::status::Status;
@@ -37,8 +41,16 @@ struct Driver {
 
 impl Driver {
     async fn start() -> Self {
-        let client = FixtureClient::sample();
+        Self::with(FixtureClient::sample()).await
+    }
 
+    async fn with_related_tickets() -> Self {
+        let donuts = FixtureClient::from_path("fixtures/dans-donuts.json").expect("the fixture");
+
+        Self::with(donuts).await
+    }
+
+    async fn with(client: FixtureClient) -> Self {
         Self {
             app: open_home(&client).await,
             client,
@@ -395,10 +407,21 @@ const PLACES: [&str; 14] = [
     "goDAN-10\n",
 ];
 
+const RELATED_PLACES: [&str; 4] = ["mgg", "jjmgg", "jjmgg\n", "jjmgg\nm"];
+
 #[tokio::test]
 async fn every_key_the_help_lists_does_something() {
-    for place in PLACES {
-        let mut driver = Driver::start().await;
+    listed_keys_act(&PLACES, Driver::start).await;
+}
+
+#[tokio::test]
+async fn every_key_listed_among_related_tickets_does_something() {
+    listed_keys_act(&RELATED_PLACES, Driver::with_related_tickets).await;
+}
+
+async fn listed_keys_act(places: &[&str], start: impl AsyncFn() -> Driver) {
+    for place in places {
+        let mut driver = start().await;
         driver.press(place).await;
         driver.frame();
 
@@ -413,7 +436,7 @@ async fn every_key_the_help_lists_does_something() {
                 "{place:?}: {keys}"
             );
 
-            let mut driver = Driver::start().await;
+            let mut driver = start().await;
             driver.press(place).await;
             driver.frame();
             driver.app.ui.status = None;
@@ -1617,6 +1640,568 @@ fn merging_saved_recents_keeps_the_newest_copy_seen() -> TestResult {
     app.merge_recent(vec![updated_at(issue(1), 10)]);
 
     assert_eq!(app.workspace.issues_in(&Source::Recent), [new]);
+
+    Ok(())
+}
+
+async fn reading(identifier: &str) -> Driver {
+    let mut driver = Driver::with_related_tickets().await;
+
+    while driver.selected() != Some(identifier) {
+        let before = driver.selected().map(String::from);
+        driver.press("j").await;
+        assert_ne!(driver.selected().map(String::from), before, "{identifier}");
+    }
+
+    driver.press("m").await;
+
+    driver
+}
+
+fn highlighted(driver: &Driver) -> Option<String> {
+    driver.app.highlighted().map(Relative::name)
+}
+
+fn queued(driver: &Driver) -> Vec<&str> {
+    driver
+        .app
+        .workspace
+        .issues_in(&Source::Queue)
+        .iter()
+        .map(|issue| issue.identifier.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn m_lands_on_the_comments_and_k_goes_up_through_the_related_tickets() {
+    let mut driver = reading("DAN-10").await;
+    assert_eq!(driver.app.focus(), Focus::Main(Face::Conversation));
+
+    for expected in ["DAN2-7", "DAN-12", "DAN-13", "DAN-14", "DAN-11", "DAN-11"] {
+        driver.press("k").await;
+        assert_eq!(highlighted(&driver).as_deref(), Some(expected));
+    }
+}
+
+#[tokio::test]
+async fn esc_retraces_each_opened_ticket_to_the_row_it_came_from() {
+    let mut driver = reading("DAN-10").await;
+    driver.press("gg").await;
+    assert_eq!(highlighted(&driver).as_deref(), Some("DAN-11"));
+
+    driver.press("\nmG").await;
+    assert_eq!(driver.selected(), Some("DAN-11"));
+    let row = highlighted(&driver);
+    assert!(row.is_some());
+
+    driver.press("gg").await;
+    assert_eq!(highlighted(&driver).as_deref(), Some("DAN-10"));
+
+    driver.press("~").await;
+    assert_eq!(driver.selected(), Some("DAN-10"));
+    assert_eq!(highlighted(&driver).as_deref(), Some("DAN-11"));
+
+    driver.press("~").await;
+    assert_eq!(driver.app.focus(), Focus::List);
+    assert_eq!(driver.selected(), Some("DAN-10"));
+}
+
+#[tokio::test]
+async fn opening_a_neighbouring_sub_issue_keeps_the_parent_one_esc_away() {
+    let mut driver = reading("DAN-10").await;
+    driver.press("gg\n").await;
+
+    for expected in ["DAN-14", "DAN-13", "DAN-12"] {
+        driver.press("mgg").await;
+
+        while highlighted(&driver).as_deref() != Some(expected) {
+            let before = highlighted(&driver);
+            driver.press("j").await;
+            assert_ne!(highlighted(&driver), before, "{expected}");
+        }
+
+        driver.press("\n").await;
+        assert_eq!(driver.selected(), Some(expected));
+        assert_eq!(driver.app.focus(), Focus::Main(Face::Ticket));
+    }
+
+    driver.press("~").await;
+    assert_eq!(driver.selected(), Some("DAN-10"));
+    assert_eq!(highlighted(&driver).as_deref(), Some("DAN-12"));
+
+    driver.press("~").await;
+    assert_eq!(driver.app.focus(), Focus::List);
+}
+
+#[tokio::test]
+async fn opening_a_ticket_already_left_open_goes_back_to_it() {
+    let mut driver = reading("DAN-10").await;
+    driver.press("ggj\nmgg").await;
+    assert_eq!(driver.selected(), Some("DAN-14"));
+    assert_eq!(highlighted(&driver).as_deref(), Some("DAN-10"));
+
+    driver.press("\n").await;
+    assert_eq!(driver.selected(), Some("DAN-10"));
+    assert_eq!(highlighted(&driver).as_deref(), Some("DAN-14"));
+    assert!(driver.app.previous_ticket().is_none());
+}
+
+#[tokio::test]
+async fn the_open_sub_issue_is_listed_among_its_neighbours_but_never_highlighted() {
+    let mut driver = reading("DAN-10").await;
+    driver.press("ggj\nmgg").await;
+    let frame = render_to_string(&mut driver.app, 173, 40);
+    assert!(frame.contains("Alongside"), "{frame}");
+    assert!(frame.contains("› ◌ DAN-14"), "{frame}");
+    assert!(frame.contains("DAN-14 2 of 4"), "{frame}");
+
+    let mut seen = Vec::new();
+    while seen.last() != highlighted(&driver).as_ref() {
+        seen.extend(highlighted(&driver));
+        driver.press("j").await;
+    }
+    assert!(!seen.iter().any(|name| name == "DAN-14"), "{seen:?}");
+    assert!(seen.iter().any(|name| name == "DAN-13"), "{seen:?}");
+}
+
+#[tokio::test]
+async fn a_panel_key_leaves_every_opened_ticket_at_once() {
+    let mut driver = reading("DAN-10").await;
+    driver.press("gg\nm\n1").await;
+
+    assert_eq!(driver.app.focus(), Focus::List);
+    assert_eq!(driver.selected(), Some("DAN-10"));
+
+    driver.press("\n").await;
+    assert!(driver.app.previous_ticket().is_none());
+}
+
+#[tokio::test]
+async fn keys_act_on_the_highlighted_ticket_and_not_the_open_one() {
+    let mut driver = reading("DAN-10").await;
+    driver.press("ggj ").await;
+
+    assert_eq!(queued(&driver), ["DAN-14"]);
+    assert_eq!(driver.selected(), Some("DAN-10"));
+
+    let target = driver.app.action_target().map(|target| target.identifier);
+    assert_eq!(target.as_deref(), Some("DAN-14"));
+
+    driver.app.ui.status = None;
+    let footer = driver.footer();
+    assert!(footer.contains("take off queue DAN-14"), "{footer}");
+}
+
+#[tokio::test]
+async fn a_message_shows_its_thread_before_the_related_tickets() {
+    let mut driver = Driver::with_related_tickets().await;
+    driver.press("3").await;
+
+    while driver.selected() != Some("DAN-10") {
+        let before = driver.selected().map(String::from);
+        driver.press("j").await;
+        assert_ne!(driver.selected().map(String::from), before);
+    }
+
+    driver.press("m").await;
+    assert_eq!(driver.app.focus(), Focus::Main(Face::Conversation));
+
+    driver.press("j").await;
+    assert_eq!(highlighted(&driver).as_deref(), Some("DAN-11"));
+}
+
+#[tokio::test]
+async fn a_changed_sub_issue_is_updated_in_the_ticket_that_lists_it() -> TestResult {
+    let mut driver = reading("DAN-10").await;
+    driver.press("gg").await;
+    let mut child = driver
+        .app
+        .highlighted()
+        .and_then(Relative::ticket)
+        .cloned()
+        .ok_or("a highlighted ticket")?;
+    child.state.name = "Done".into();
+    child.state.state_type = StateType::Completed;
+    child.updated_at = Timestamp::from_epoch(i64::from(u32::MAX));
+
+    driver.app.workspace.absorb(std::slice::from_ref(&child));
+    driver.app.follow_selection();
+
+    let row = driver.app.target_issue().ok_or("still highlighted")?;
+    assert_eq!(row.identifier, "DAN-11");
+    assert_eq!(row.state.name, "Done");
+
+    Ok(())
+}
+
+fn opened_urls(app: &mut App, key: KeyCode) -> Vec<String> {
+    match handle_key(app, KeyEvent::new(key, KeyModifiers::NONE)) {
+        Commands::Effects(effects) => effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::Platform(PlatformCommand::OpenUrl(url)) => Some(url),
+                _ => None,
+            })
+            .collect(),
+        Commands::Runtime(_) => Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn enter_shows_and_hides_a_pull_request_and_only_o_leaves_for_the_browser() {
+    let mut driver = reading("DAN2-7").await;
+    driver.press("gg").await;
+    assert_eq!(highlighted(&driver).as_deref(), Some("#7"));
+    assert!(!driver.frame().contains("dans-donuts/oven"));
+
+    assert!(opened_urls(&mut driver.app, KeyCode::Enter).is_empty());
+    let shown = driver.frame();
+    assert!(shown.contains("dans-donuts/oven"), "{shown}");
+    assert!(shown.contains("hide #7"), "{shown}");
+
+    assert_eq!(
+        opened_urls(&mut driver.app, KeyCode::Char('o')),
+        ["https://github.com/dans-donuts/oven/pull/7"]
+    );
+
+    driver.press("\n").await;
+    assert!(!driver.frame().contains("dans-donuts/oven"));
+    assert_eq!(highlighted(&driver).as_deref(), Some("#7"));
+}
+
+#[tokio::test]
+async fn a_ticket_key_on_a_pull_request_never_reaches_the_open_ticket() {
+    let mut driver = reading("DAN2-7").await;
+    driver.press("gg ").await;
+
+    assert_eq!(driver.app.ui.status, Some(Status::NotATicket));
+    assert!(queued(&driver).is_empty());
+    assert!(driver.app.action_target().is_none());
+}
+
+#[tokio::test]
+async fn breadcrumbs_say_how_the_open_ticket_was_reached() {
+    let mut driver = reading("DAN-10").await;
+    let crumbs = |driver: &mut Driver, width: u16| -> String {
+        let frame = render_to_string(&mut driver.app, width, 30);
+        frame.lines().nth(1).unwrap_or_default().to_string()
+    };
+    assert!(!crumbs(&mut driver, 173).contains('›'));
+
+    driver.press("ggj\n").await;
+    let sub_issue = crumbs(&mut driver, 173);
+    assert!(sub_issue.contains("› DAN-10 Sprinkle"), "{sub_issue}");
+    assert!(sub_issue.contains(" › DAN-14"), "{sub_issue}");
+    let tight = crumbs(&mut driver, 60);
+    assert!(tight.contains("DAN-10 "), "{tight}");
+    assert!(tight.contains(" › DAN-14"), "{tight}");
+
+    driver.press("~Gk\n").await;
+    let mention = crumbs(&mut driver, 173);
+    assert!(mention.contains("› DAN-10 Sprinkle"), "{mention}");
+    assert!(mention.contains(" · mentions DAN2-7"), "{mention}");
+}
+
+#[tokio::test]
+async fn a_ticket_opened_from_another_floats_in_one_window_of_a_fixed_size() {
+    let corners = |driver: &mut Driver, width: u16, height: u16| -> Vec<(usize, usize)> {
+        let frame = render_to_string(&mut driver.app, width, height);
+
+        frame
+            .lines()
+            .enumerate()
+            .skip(1)
+            .flat_map(|(row, line)| {
+                line.chars()
+                    .enumerate()
+                    .filter(|(_, c)| "╭╮╰╯".contains(*c))
+                    .map(move |(column, _)| (row, column))
+            })
+            .filter(|(row, _)| *row < usize::from(height) - 2)
+            .collect()
+    };
+
+    for (width, height) in [(173, 47), (120, 40), (80, 24), (60, 60)] {
+        let mut driver = reading("DAN-10").await;
+        let right = usize::from(width) - 3;
+        let bottom = usize::from(height) - 3;
+        let window = [(1, 2), (1, right), (bottom, 2), (bottom, right)];
+
+        for keys in ["ggj\n", "m", "ggj\n", "~Gk\n"] {
+            driver.press(keys).await;
+            assert_eq!(
+                corners(&mut driver, width, height),
+                window,
+                "{width} {keys}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn zooming_a_floating_ticket_fills_the_screen_and_keeps_its_breadcrumbs() {
+    let mut driver = reading("DAN-10").await;
+    driver.press("ggj\nz").await;
+    let frame = render_to_string(&mut driver.app, 173, 40);
+    let top = frame.lines().next().unwrap_or_default();
+
+    assert!(top.starts_with("╭"), "{top}");
+    assert!(top.contains(" › DAN-14"), "{top}");
+}
+
+fn pull_details() -> PullDetails {
+    PullDetails {
+        title: "Replace the flue damper".into(),
+        body: (1..60)
+            .map(|step| format!("Step {step}\n\n"))
+            .collect::<String>(),
+        author: "ash".into(),
+        base: "main".into(),
+        head: "flue-damper".into(),
+        state: PullRequestState::Merged,
+        has_conflicts: false,
+        approved_by: vec!["misty".into()],
+        changes_requested_by: Vec::new(),
+        waiting_on: vec!["brock".into()],
+        checks: Ok(Checks {
+            passed: 4,
+            running: 1,
+            failed: vec!["bake".into()],
+        }),
+        additions: 12,
+        deletions: 3,
+        changed_files: 3,
+        updated_at: Timestamp::from_epoch(0),
+    }
+}
+
+fn asked_github(app: &mut App, key: KeyCode) -> Vec<PullAddress> {
+    match handle_key(app, KeyEvent::new(key, KeyModifiers::NONE)) {
+        Commands::Effects(effects) => effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::LoadPullRequest(address) => Some(address),
+                _ => None,
+            })
+            .collect(),
+        Commands::Runtime(_) => Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn an_expanded_pull_request_fills_in_from_github_and_reads_to_its_end() -> TestResult {
+    let mut driver = reading("DAN2-7").await;
+    driver.press("gg").await;
+
+    let asked = asked_github(&mut driver.app, KeyCode::Enter);
+    let address = asked.first().cloned().ok_or("asks github")?;
+    assert!(driver.frame().contains("Loading from GitHub"));
+
+    apply(
+        &mut driver.app,
+        Message::PullRequestLoaded {
+            address,
+            outcome: Ok(Box::new(pull_details())),
+        },
+    );
+
+    let frame = driver.frame();
+    for shown in [
+        "▾ merged",
+        "ash · flue-damper → main",
+        "1 of 5 checks failed: bake",
+        "1 check running",
+        "approved by misty",
+        "waiting on brock",
+        "3 files changed +12 -3",
+        "▸ Description",
+    ] {
+        assert!(frame.contains(shown), "{shown}: {frame}");
+    }
+    assert!(!frame.contains("Loading"), "{frame}");
+
+    assert!(!frame.contains("Step 1"), "{frame}");
+
+    driver.press("j").await;
+    assert_eq!(highlighted(&driver).as_deref(), Some("#7 description"));
+    let frame = driver.frame();
+    assert!(frame.contains("show #7 description"), "{frame}");
+
+    driver.press("\n").await;
+    assert!(driver.frame().contains("Step 1"));
+    assert_eq!(
+        opened_urls(&mut driver.app, KeyCode::Char('o')),
+        ["https://github.com/dans-donuts/oven/pull/7"]
+    );
+
+    let mut steps = 0;
+    while !driver.frame().contains("Step 59") {
+        driver.press("j").await;
+        steps += 1;
+        assert!(steps < 20, "{}", driver.frame());
+    }
+    assert_eq!(highlighted(&driver).as_deref(), Some("#7 description"));
+
+    driver.press("\n").await;
+    let frame = driver.frame();
+    assert!(frame.contains("▸ Description"), "{frame}");
+    assert!(!frame.contains("Step 59"), "{frame}");
+
+    driver.press("gg\n").await;
+    assert_eq!(highlighted(&driver).as_deref(), Some("#7"));
+    assert!(!driver.frame().contains("Description"));
+    assert!(asked_github(&mut driver.app, KeyCode::Enter).is_empty());
+    assert_eq!(asked_github(&mut driver.app, KeyCode::Char('r')).len(), 1);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pull_request_github_would_not_give_keeps_what_linear_knows() -> TestResult {
+    let mut driver = reading("DAN2-7").await;
+    driver.press("gg").await;
+    let asked = asked_github(&mut driver.app, KeyCode::Enter);
+
+    apply(
+        &mut driver.app,
+        Message::PullRequestLoaded {
+            address: asked.first().cloned().ok_or("asks github")?,
+            outcome: Err(PullFailure::SignedOut),
+        },
+    );
+
+    let frame = driver.frame();
+    assert!(frame.contains("dans-donuts/oven"), "{frame}");
+    assert!(frame.contains("gh auth login"), "{frame}");
+
+    driver.press("\n").await;
+    assert_eq!(asked_github(&mut driver.app, KeyCode::Enter).len(), 1);
+
+    Ok(())
+}
+
+fn reloaded(commands: Commands) -> Vec<IssueRef> {
+    match commands {
+        Commands::Effects(effects) => effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::Api(ApiCommand::LoadDetail { target, .. }) => Some(target),
+                _ => None,
+            })
+            .collect(),
+        Commands::Runtime(_) => Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn an_edited_neighbour_is_fetched_again_for_the_row_that_shows_it() -> TestResult {
+    let mut driver = reading("DAN-10").await;
+    driver.press("ggj\nmggjj").await;
+    assert_eq!(highlighted(&driver).as_deref(), Some("DAN-13"));
+    let id = driver.app.target_issue().ok_or("a ticket")?.id.clone();
+
+    let commands = apply(&mut driver.app, Message::IssueUpdated { id: id.clone() });
+
+    assert!(reloaded(commands).contains(&IssueRef::from(id)));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn editing_the_parent_keeps_the_neighbours_on_screen() -> TestResult {
+    let mut driver = reading("DAN-10").await;
+    driver.press("ggj\nmgg").await;
+    assert_eq!(highlighted(&driver).as_deref(), Some("DAN-10"));
+    let id = driver.app.target_issue().ok_or("a ticket")?.id.clone();
+
+    apply(&mut driver.app, Message::IssueUpdated { id: id.clone() });
+    let frame = render_to_string(&mut driver.app, 173, 40);
+    assert!(frame.contains("DAN-14 2 of 4"), "{frame}");
+
+    let back = handle_key(
+        &mut driver.app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+    );
+    assert_eq!(reloaded(back), [IssueRef::from(id)]);
+    let frame = render_to_string(&mut driver.app, 173, 40);
+    assert!(frame.contains("Sub-issues"), "{frame}");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_highlighted_row_that_goes_away_leaves_the_highlight_beside_it() -> TestResult {
+    let mut driver = reading("DAN-10").await;
+    let mut detail = driver.app.open_detail().ok_or("a ticket")?.clone();
+    detail.children.retain(|child| child.identifier != "DAN-11");
+    driver.press("ggj\nmggj").await;
+    assert_eq!(highlighted(&driver).as_deref(), Some("DAN-11"));
+
+    apply(
+        &mut driver.app,
+        Message::DetailLoaded {
+            detail: Box::new(detail),
+            reveal: Reveal::Keep,
+        },
+    );
+    assert_eq!(highlighted(&driver).as_deref(), Some("DAN-13"));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_description_that_empties_leaves_the_highlight_on_its_pull_request() -> TestResult {
+    let mut driver = reading("DAN2-7").await;
+    driver.press("gg").await;
+    let asked = asked_github(&mut driver.app, KeyCode::Enter);
+    let address = asked.first().cloned().ok_or("asks github")?;
+    let answer = |body: &str| Message::PullRequestLoaded {
+        address: address.clone(),
+        outcome: Ok(Box::new(PullDetails {
+            body: body.into(),
+            ..pull_details()
+        })),
+    };
+    apply(&mut driver.app, answer("Fits a damper."));
+    driver.press("j").await;
+    assert_eq!(highlighted(&driver).as_deref(), Some("#7 description"));
+
+    apply(&mut driver.app, answer(""));
+    assert_eq!(highlighted(&driver).as_deref(), Some("#7"));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_image_key_fetches_what_the_highlighted_pull_request_shows() -> TestResult {
+    let mut driver = reading("DAN2-7").await;
+    driver.press("gg").await;
+    let asked = asked_github(&mut driver.app, KeyCode::Enter);
+    apply(
+        &mut driver.app,
+        Message::PullRequestLoaded {
+            address: asked.first().cloned().ok_or("asks github")?,
+            outcome: Ok(Box::new(PullDetails {
+                body: "![damper](https://example.com/damper.png)".into(),
+                ..pull_details()
+            })),
+        },
+    );
+    driver.press("j\n").await;
+
+    let fetched = |app: &mut App| -> Vec<String> {
+        match handle_key(app, KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE)) {
+            Commands::Effects(effects) => effects
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    Effect::Image(ImageCommand::Fetch { url }) => Some(url.to_string()),
+                    _ => None,
+                })
+                .collect(),
+            Commands::Runtime(_) => Vec::new(),
+        }
+    };
+    assert_eq!(fetched(&mut driver.app), ["https://example.com/damper.png"]);
 
     Ok(())
 }

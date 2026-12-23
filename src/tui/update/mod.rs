@@ -53,17 +53,29 @@ pub fn reconnect(app: &mut App) -> Effects {
 }
 
 pub fn handle_key(app: &mut App, key: KeyEvent) -> Commands {
-    let commands = route_key(app, key);
+    let commands = keeping_place(app, |app| route_key(app, key));
     app.follow_selection();
 
     commands
 }
 
 pub fn apply(app: &mut App, message: Message) -> Commands {
-    let commands = message::apply(app, message);
+    let commands = keeping_place(app, |app| message::apply(app, message));
     app.follow_selection();
 
     commands
+}
+
+fn keeping_place<T>(app: &mut App, change: impl FnOnce(&mut App) -> T) -> T {
+    let shown = app.workspace.shown().cloned();
+    let before = app.whereabouts();
+    let changed = change(app);
+
+    if app.workspace.shown() == shown.as_ref() {
+        app.keep_spot(before);
+    }
+
+    changed
 }
 
 pub fn show_current(app: &mut App) -> Commands {

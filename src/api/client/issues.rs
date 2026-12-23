@@ -2,7 +2,9 @@ use cynic::{MutationBuilder, QueryBuilder};
 
 use super::{Client, CATALOGUE_SIZE};
 use crate::api::error::{ApiError, ApiResult};
-use crate::api::model::{IssueDetail, IssueId, IssueRef, IssueUpdate, Label, StateOption, TeamId};
+use crate::api::model::{
+    IssueDetail, IssueId, IssueRef, IssueUpdate, Label, LabelChange, LabelId, StateOption, TeamId,
+};
 use crate::api::queries::issue::{IssueQuery, IssueVariables};
 use crate::api::queries::issue_updates::{
     AssigneeInput, AssigneeMutation, AssigneeVariables, LabelsInput, LabelsMutation,
@@ -94,11 +96,16 @@ impl IssuesApi for Client {
                 }))
                 .await
             }
-            IssueUpdate::Labels(label_ids) => {
+            IssueUpdate::Labels(LabelChange { added, removed }) => {
+                let raw = |ids: Vec<LabelId>| {
+                    (!ids.is_empty()).then(|| ids.iter().map(LabelId::to_string).collect())
+                };
+
                 self.run_mutation(LabelsMutation::build(LabelsVariables {
                     id,
                     input: LabelsInput {
-                        label_ids: label_ids.iter().map(|id| id.to_string()).collect(),
+                        added_label_ids: raw(added),
+                        removed_label_ids: raw(removed),
                     },
                 }))
                 .await

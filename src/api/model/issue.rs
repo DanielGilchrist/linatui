@@ -1,3 +1,4 @@
+use crate::github::PullAddress;
 use serde::{Deserialize, Serialize};
 
 use super::id::{CommentId, IssueId, LabelId, ReactionId, StateId, TeamId};
@@ -39,19 +40,6 @@ pub struct ParentIssue {
     pub title: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SubIssue {
-    pub id: IssueId,
-    pub identifier: String,
-    #[serde(default)]
-    pub title: Option<String>,
-    pub state: WorkflowState,
-    #[serde(default)]
-    pub priority: Priority,
-    #[serde(default)]
-    pub assignee: Option<User>,
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum PullRequestState {
@@ -67,6 +55,37 @@ pub struct PullRequest {
     pub url: String,
     #[serde(default)]
     pub state: Option<PullRequestState>,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub linked_at: Option<Timestamp>,
+    #[serde(default)]
+    pub updated_at: Option<Timestamp>,
+}
+
+impl PullRequest {
+    pub fn on_github(&self) -> Option<PullAddress> {
+        PullAddress::parse(&self.url)
+    }
+
+    pub fn repository(&self) -> Option<&str> {
+        let (_, address) = self.url.split_once("://")?;
+        let (_, path) = address.split_once('/')?;
+
+        ["/pull/", "/-/merge_requests/", "/merge_requests/"]
+            .into_iter()
+            .find_map(|marker| path.split_once(marker))
+            .map(|(repository, _)| repository)
+    }
+
+    pub fn name(&self) -> String {
+        ["/pull/", "/merge_requests/"]
+            .into_iter()
+            .find_map(|marker| self.url.split_once(marker))
+            .map(|(_, rest)| rest.chars().take_while(char::is_ascii_digit).collect())
+            .filter(|number: &String| !number.is_empty())
+            .map_or_else(|| "pull request".to_string(), |number| format!("#{number}"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -108,7 +127,17 @@ impl IssueSummary {
             branch_name: detail.branch_name.clone(),
             team_id: detail.team_id.clone(),
             updated_at: detail.updated_at,
-            parent: detail.parent.clone(),
+            parent: detail.parent.as_ref().map(ParentIssue::from),
+        }
+    }
+}
+
+impl From<&IssueSummary> for ParentIssue {
+    fn from(issue: &IssueSummary) -> Self {
+        Self {
+            id: issue.id.clone(),
+            identifier: issue.identifier.clone(),
+            title: issue.title.clone(),
         }
     }
 }
@@ -171,9 +200,9 @@ pub struct IssueDetail {
     #[serde(default)]
     pub updated_at: Timestamp,
     #[serde(default)]
-    pub parent: Option<ParentIssue>,
+    pub parent: Option<IssueSummary>,
     #[serde(default)]
-    pub children: Vec<SubIssue>,
+    pub children: Vec<IssueSummary>,
     #[serde(default)]
     pub pull_requests: Vec<PullRequest>,
 }
@@ -203,6 +232,14 @@ impl IssueSummary {
 }
 
 impl IssueDetail {
+    pub fn family(&self) -> impl Iterator<Item = &IssueSummary> {
+        self.children.iter().chain(&self.parent)
+    }
+
+    pub fn family_mut(&mut self) -> impl Iterator<Item = &mut IssueSummary> {
+        self.children.iter_mut().chain(&mut self.parent)
+    }
+
     pub fn threaded_comments(&self) -> Vec<ThreadedComment<'_>> {
         use std::collections::{HashMap, HashSet};
 

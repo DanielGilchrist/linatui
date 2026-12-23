@@ -6,7 +6,13 @@ pub enum IssueUpdate {
     Status(StateId),
     Assignee(Option<UserId>),
     Priority(Priority),
-    Labels(Vec<LabelId>),
+    Labels(LabelChange),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelChange {
+    pub added: Vec<LabelId>,
+    pub removed: Vec<LabelId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

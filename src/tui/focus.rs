@@ -22,6 +22,17 @@ pub enum Focus {
     #[default]
     List,
     Main(Face),
+    Related,
+}
+
+impl Focus {
+    pub fn face(self) -> Option<Face> {
+        match self {
+            Focus::List => None,
+            Focus::Main(face) => Some(face),
+            Focus::Related => Some(Face::Conversation),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

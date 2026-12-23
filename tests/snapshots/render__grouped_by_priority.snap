@@ -26,5 +26,5 @@ expression: "render_to_string(&mut app, 110, 26)"
 │● DAN2-7    danniiee replied     10h││ ▌ Damper was replaced 6 months ago, should still be under warranty.  │
 │● DAN-10    danniiee assigned …   1d││                                                                      │
 │  DAN2-5    danniiee status ch…   2d││ See the vendor runbook for the reset steps:                          │
-╰──────────────────────────────1 of 3╯╰─────────────────────────────────────────────────────────────6 more J↓╯
+╰──────────────────────────────1 of 3╯╰─────────────────────────────────────────────────────────────5 more J↓╯
  Grouped by priority                                                                                ? all keys

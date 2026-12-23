@@ -1,6 +1,6 @@
 use ratatui::widgets::ListState;
 
-use crate::api::{IssueId, Label, LabelId};
+use crate::api::{IssueId, Label, LabelChange, LabelId};
 
 pub enum LabelResults {
     Loading,
@@ -25,6 +25,7 @@ pub struct Labels {
     pub target_label: String,
     pub query: String,
     pub results: LabelResults,
+    original: Vec<LabelId>,
     pub selected: Vec<Label>,
     pub state: ListState,
 }
@@ -36,6 +37,7 @@ impl Labels {
             target_label,
             query: String::new(),
             results: LabelResults::Loading,
+            original: current.iter().map(|label| label.id.clone()).collect(),
             selected: current,
             state: ListState::default().with_selected(Some(0)),
         }
@@ -73,7 +75,20 @@ impl Labels {
         }
     }
 
-    pub fn selected_ids(&self) -> Vec<LabelId> {
-        self.selected.iter().map(|label| label.id.clone()).collect()
+    pub fn change(&self) -> Option<LabelChange> {
+        let added: Vec<LabelId> = self
+            .selected
+            .iter()
+            .map(|label| label.id.clone())
+            .filter(|id| !self.original.contains(id))
+            .collect();
+        let removed: Vec<LabelId> = self
+            .original
+            .iter()
+            .filter(|id| !self.is_selected(id))
+            .cloned()
+            .collect();
+
+        (!added.is_empty() || !removed.is_empty()).then_some(LabelChange { added, removed })
     }
 }

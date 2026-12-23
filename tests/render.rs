@@ -42,6 +42,7 @@ fn encode_requests(commands: Commands) -> Vec<EncodeImage> {
                 | Effect::Api(_)
                 | Effect::Store(_)
                 | Effect::Platform(_)
+                | Effect::LoadPullRequest(_)
                 | Effect::CheckAccount(_) => None,
             })
             .collect(),
@@ -1265,6 +1266,34 @@ async fn panels_stay_put_when_tabs_and_focus_change() -> TestResult {
         borders.windows(2).all(|pair| pair.first() == pair.last()),
         "{borders:?}"
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_ticket_opened_from_another_floats_over_the_rest() -> TestResult {
+    let client = FixtureClient::from_path("fixtures/dans-donuts.json")?;
+    let mut app = app_after(&client, "jjmggj\n").await?;
+
+    insta::assert_snapshot!(render_to_string(&mut app, 173, 18));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn text_in_the_floating_window_is_not_greyed_with_what_is_behind_it() -> TestResult {
+    let client = FixtureClient::from_path("fixtures/dans-donuts.json")?;
+    let mut app = app_after(&client, "jjmggj\n").await?;
+    let frame = render_styled_to_string(&mut app, 173, 18);
+    let greyed = |text: &str| {
+        frame
+            .lines()
+            .find(|line| line.starts_with("    [") && line.contains(text))
+            .map(|line| line.contains("DarkGray"))
+    };
+
+    assert_eq!(greyed("Crumb is heavier"), Some(false));
+    assert_eq!(greyed("My cycle"), Some(true));
 
     Ok(())
 }

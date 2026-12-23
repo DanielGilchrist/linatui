@@ -1,0 +1,22 @@
+---
+source: tests/render.rs
+expression: "render_to_string(&mut app, 173, 18)"
+---
+╭1 Assigned │ My cycle──────────────────────────────────╮╭DAN-10────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ╭ Assigned › DAN-10 Sprinkle dispenser jams during the morning rush › DAN-14 2 of 4 ──────────┬ m Related ──────────────────────────────────────────────────────────────╮ │
+│ │ Old-fashioned donuts coming out too dense                                                   │ Part of ─────────────────────────────────────────────────────────────── │ │
+│ │ ◌ Backlog · ▪ Medium · you · updated just now                                               │ ‼ ◐ DAN-10      Sprinkle dispenser jams during the morning r… you       │ │
+│ │                                                                                             │                                                                         │ │
+│ │ Crumb is heavier than it should be. Revisit the leavening ratio and mixing time.            │ Alongside ───────────────────────────────────────────────────────────── │ │
+│ │                                                                                             │ ▲ ◐ DAN-11      Glaze cracks when donuts cool too fast        you       │ │
+│ │                                                                                             │ › ◌ DAN-14      Old-fashioned donuts coming out too dense     you       │ │
+│ │                                                                                             │ ▲ ○ DAN-13      Introduce a maple-bacon donut for the winter… misty     │ │
+│ │                                                                                             │ ‼ ✓ DAN-12      Loyalty app: 'buy 10 get 1 free' counter res… you       │ │
+│ │                                                                                             │                                                                         │ │
+│ │                                                                                             │                                                                         │ │
+│ │                                                                                             │                                                                         │ │
+│ │                                                                                             │                                                                         │ │
+│ │                                                                                             │                                                                         │ │
+│ ╰ esc back to DAN-10 ─────────────────────────────────────────────────────────────────────────┴─────────────────────────────────────────────────────────────────────────╯ │
+╰─────────────────────────────────────────────────1 of 3╯╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ esc back to DAN-10   j k scroll   m related   c comment                                                                                                           ? all keys

@@ -1,6 +1,6 @@
 use cynic::{QueryFragment, QueryVariables};
 
-use super::my_issues::{IssueLabelConnection, ParentIssue, Team, User, WorkflowState};
+use super::my_issues::{self, IssueLabelConnection, Team, User, WorkflowState};
 use super::scalars::{DateTime, JsonObject};
 use super::schema;
 
@@ -42,27 +42,19 @@ pub struct CommentConnection {
 }
 
 #[derive(Debug, Clone, QueryFragment)]
-#[cynic(schema_path = "schema.graphql", graphql_type = "Issue")]
-pub struct ChildIssue {
-    pub id: cynic::Id,
-    pub identifier: String,
-    pub title: Option<String>,
-    pub priority: f64,
-    pub state: WorkflowState,
-    pub assignee: Option<User>,
-}
-
-#[derive(Debug, Clone, QueryFragment)]
 #[cynic(schema_path = "schema.graphql", graphql_type = "IssueConnection")]
 pub struct ChildIssueConnection {
-    pub nodes: Vec<ChildIssue>,
+    pub nodes: Vec<my_issues::Issue>,
 }
 
 #[derive(Debug, Clone, QueryFragment)]
 #[cynic(schema_path = "schema.graphql")]
 pub struct Attachment {
     pub title: String,
+    pub subtitle: Option<String>,
     pub url: String,
+    pub created_at: DateTime,
+    pub updated_at: DateTime,
     pub metadata: JsonObject,
 }
 
@@ -89,7 +81,7 @@ pub struct Issue {
     pub labels: IssueLabelConnection,
     pub comments: CommentConnection,
     pub reactions: Vec<Reaction>,
-    pub parent: Option<ParentIssue>,
+    pub parent: Option<my_issues::Issue>,
     #[arguments(first: 50)]
     pub children: ChildIssueConnection,
     #[arguments(first: 20)]

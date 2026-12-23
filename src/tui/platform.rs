@@ -8,6 +8,7 @@ pub struct Platform {
     opener: &'static str,
     clipboard: &'static str,
     clipboard_args: &'static [&'static str],
+    pub github: &'static str,
 }
 
 impl Platform {
@@ -17,6 +18,7 @@ impl Platform {
             opener: "open",
             clipboard: "pbcopy",
             clipboard_args: &[],
+            github: "gh",
         }
     }
 
@@ -26,6 +28,7 @@ impl Platform {
             opener: "xdg-open",
             clipboard: "xclip",
             clipboard_args: &["-selection", "clipboard"],
+            github: "gh",
         }
     }
 
@@ -40,6 +43,7 @@ impl Platform {
             opener: "true",
             clipboard: "true",
             clipboard_args: &[],
+            github: "true",
         }
     }
 
@@ -49,6 +53,7 @@ impl Platform {
             opener: "linear-tui-no-such-opener",
             clipboard: "linear-tui-no-such-clipboard",
             clipboard_args: &[],
+            github: "linear-tui-no-such-gh",
         }
     }
 

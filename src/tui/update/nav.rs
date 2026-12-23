@@ -5,6 +5,7 @@ use crate::tui::feed::load_more_here;
 use crate::tui::focus::{Direction, Edge, Face, Focus, Reveal};
 use crate::tui::message::{ApiCommand, Effect, Effects, StoreCommand};
 use crate::tui::panels::update::close_peek;
+use crate::tui::related::Relative;
 
 pub(crate) const PEEK_SCROLL: usize = 3;
 
@@ -27,6 +28,36 @@ pub(crate) fn enter(app: &mut App, face: Face) -> Effects {
         return Effects::default();
     }
 
+    arrive(app)
+}
+
+pub(crate) fn enter_main(app: &mut App) -> Effects {
+    match app.highlighted() {
+        Some(Relative::Pull(_) | Relative::Description(_)) => {
+            app.toggle_highlighted();
+
+            return access_pulls(app);
+        }
+        Some(Relative::Ticket(_)) => {
+            app.open_highlighted();
+        }
+        None => return enter(app, Face::Ticket),
+    }
+
+    app.ui.find_query = None;
+
+    arrive(app)
+}
+
+fn access_pulls(app: &mut App) -> Effects {
+    app.unfolded_pulls()
+        .into_iter()
+        .filter(|address| app.workspace.begin_pull(address, app.now))
+        .map(Effect::LoadPullRequest)
+        .collect()
+}
+
+fn arrive(app: &mut App) -> Effects {
     let mut effects = access_detail(app);
 
     if let Some(issue) = app.selected_issue().cloned() {
@@ -46,6 +77,11 @@ pub(crate) fn swap_face(app: &mut App) -> Effects {
 pub(crate) fn back(app: &mut App) -> Effects {
     match app.way_back() {
         Some(WayBack::StopFinding) => app.ui.find_query = None,
+        Some(WayBack::PreviousTicket) => {
+            app.return_to_previous();
+
+            return access_detail(app);
+        }
         Some(WayBack::LeaveMain) => {
             app.leave_main();
         }
@@ -78,7 +114,7 @@ pub(crate) fn jump_edge(app: &mut App, edge: Edge) -> Effects {
 fn more_when_listing(app: &mut App) -> Effects {
     match app.focus() {
         Focus::List => load_more_here(app),
-        Focus::Main(_) => Effects::default(),
+        Focus::Main(_) | Focus::Related => Effects::default(),
     }
 }
 

@@ -213,6 +213,12 @@ pub(crate) fn reload(app: &mut App) -> Effects {
         }
     }
 
+    for address in app.unfolded_pulls() {
+        if app.workspace.reload_pull(&address) {
+            effects.push(Effect::LoadPullRequest(address));
+        }
+    }
+
     let source = app.here().show.clone();
     effects.extend(force_source(app, &source));
 

@@ -104,8 +104,8 @@ expression: frame
     [32] fg=Some(Reset) bg=Some(Reset) mod=DIM "  10h││"
     [39] fg=Some(Reset) bg=Some(Reset) mod=NONE " • Suspect the flue damper is sticking open                           "
     [109] fg=Some(Reset) bg=Some(Reset) mod=DIM "│"
-╰──────────────────────────────1 of 3╯╰────────────────────────────────────────────────────────────16 more J↓╯
-    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "╰──────────────────────────────1 of 3╯╰────────────────────────────────────────────────────────────16 more J↓╯"
+╰──────────────────────────────1 of 3╯╰────────────────────────────────────────────────────────────15 more J↓╯
+    [0] fg=Some(Reset) bg=Some(Reset) mod=DIM "╰──────────────────────────────1 of 3╯╰────────────────────────────────────────────────────────────15 more J↓╯"
  enter read   space queue   m conversation   e edit status, priority…                               ? all keys
     [0] fg=Some(Reset) bg=Some(Reset) mod=NONE " enter"
     [6] fg=Some(Reset) bg=Some(Reset) mod=DIM " read   "

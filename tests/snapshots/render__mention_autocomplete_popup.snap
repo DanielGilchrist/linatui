@@ -24,5 +24,5 @@ expression: "render_to_string(&mut app, 90, 24)"
 │● DAN2-7    danniiee replied     10h││                                                  │
 │● DAN-10    danniiee assigned …   1d││ [x] Swap the thermocouple                        │
 │  DAN2-5    danniiee status ch…   2d││ [ ] Inspect the flue damper                      │
-╰──────────────────────────────1 of 3╯╰esc back to Assigned────────────────────12 more j↓╯
+╰──────────────────────────────1 of 3╯╰esc back to Assigned────────────────────11 more j↓╯
  C-s post   enter newline   ↑/↓/←/→ move   esc cancel
