@@ -7,6 +7,10 @@ on:
         description: stable or nightly
         required: true
         type: string
+      platforms:
+        description: the entries of platforms.json to build, as JSON
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -15,10 +19,7 @@ jobs:
   build:
     strategy:
       matrix:
-        include:
-          - { os: macos-latest, target: aarch64-apple-darwin, name: linatui-macos-aarch64 }
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: linatui-linux-x86_64 }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: linatui-linux-aarch64 }
+        include: ${{ fromJSON(inputs.platforms) }}
     runs-on: ${{ matrix.os }}
     env:
       CHANNEL: ${{ inputs.channel }}
@@ -29,6 +30,9 @@ jobs:
       - run: rustup toolchain install && rustup target add "$TARGET"
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Test on macOS when built on a runner
+        if: runner.os == 'macOS'
+        run: cargo test --locked --no-fail-fast
       - run: .github/scripts/build.sh "$CHANNEL" "$TARGET" "$NAME"
       - uses: actions/upload-artifact@v4
         with:

@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Releases the version in Cargo.toml from the commit main is on. Tests and
+# builds this machine's binary here and uploads it to a draft, then pushes the
+# tag, and GitHub builds the other platforms and publishes.
+#
+#   ./release.sh
+set -euo pipefail
+cd "$(dirname "$0")"
+fail() {
+  echo "$0: $1" >&2
+  exit 1
+}
+
+remote="$(git config --get branch.main.remote || echo origin)"
+git fetch --quiet "$remote" main
+commit="$(git rev-parse "$remote/main")"
+[ "$(git rev-parse HEAD)" = "$commit" ] || fail "this checkout isn't on the commit $remote/main is on"
+changes="$(git status --porcelain --untracked-files=no)"
+[ -z "$changes" ] || fail "this checkout has changes"
+tag="v$(.github/scripts/version.sh < Cargo.toml)"
+untagged() {
+  local tagged
+  tagged="$(git ls-remote "$remote" "refs/tags/$tag")" || fail "couldn't ask $remote for $tag"
+  [ -z "$tagged" ] || fail "$tag is already tagged, so raise the version in Cargo.toml"
+}
+untagged
+platform="$(jq -c --arg uname "$(uname -sm)" '.[] | select(.uname == $uname)' .github/platforms.json)"
+[ -n "$platform" ] || fail "nothing is released for $(uname -sm). Push the tag $tag and GitHub builds every platform"
+target="$(jq -r .target <<<"$platform")"
+name="$(jq -r .name <<<"$platform")"
+
+.github/scripts/ci-passed.sh "$commit"
+
+fresh="$(mktemp -d)"
+trap 'rm -rf "$fresh"' EXIT
+git clone --quiet --no-checkout . "$fresh/linatui"
+git -C "$fresh/linatui" checkout --quiet --detach "$commit"
+(
+  cd "$fresh/linatui"
+  rustup target add "$target"
+  env -u CARGO_TARGET_DIR cargo test --locked --no-fail-fast
+  env -u CARGO_TARGET_DIR .github/scripts/build.sh stable "$target" "$name"
+)
+
+untagged
+state="$(.github/scripts/state.sh "$tag")"
+case "$state" in
+  none) ;;
+  draft) gh release delete "$tag" --yes ;;
+  *) fail "$tag is already published" ;;
+esac
+gh release create "$tag" "$fresh/linatui/dist/$name" --draft --target "$commit" --title "$tag" --generate-notes
+git push "$remote" "$commit:refs/tags/$tag"

@@ -1,0 +1,5 @@
+[
+  { "uname": "Darwin arm64", "os": "macos-latest", "target": "aarch64-apple-darwin", "name": "linatui-macos-aarch64" },
+  { "uname": "Linux x86_64", "os": "ubuntu-latest", "target": "x86_64-unknown-linux-musl", "name": "linatui-linux-x86_64" },
+  { "uname": "Linux aarch64", "os": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-musl", "name": "linatui-linux-aarch64" }
+]
