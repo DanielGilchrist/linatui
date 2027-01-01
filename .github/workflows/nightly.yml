@@ -81,4 +81,4 @@ jobs:
             gh release create nightly dist/* --draft --prerelease --target "$GITHUB_SHA" --title Nightly
           fi
           gh release edit nightly --draft=false --prerelease \
-            --notes "The newest build of main that passed its tests, replaced each night. Built from $GITHUB_SHA."
+            --notes "Built from $GITHUB_SHA."
