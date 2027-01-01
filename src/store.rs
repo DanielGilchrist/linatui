@@ -221,31 +221,49 @@ pub struct Accounts {
 }
 
 #[derive(Debug, Clone)]
-pub struct StateDir(PathBuf);
+pub struct StateDir {
+    path: PathBuf,
+    lock_pause: fn(),
+}
 
 impl StateDir {
     pub fn at(path: PathBuf) -> Self {
-        StateDir(path)
+        Self {
+            path,
+            lock_pause: watched::pause_before_retrying,
+        }
+    }
+
+    #[cfg(test)]
+    fn without_pauses(path: PathBuf) -> Self {
+        Self {
+            path,
+            lock_pause: || {},
+        }
+    }
+
+    fn watched(&self, path: PathBuf, access: Access) -> WatchedFile {
+        WatchedFile::new(path, access, self.lock_pause)
     }
 
     fn accounts(&self) -> PathBuf {
-        self.0.join("accounts.json")
+        self.path.join("accounts.json")
     }
 
     fn feeds(&self, namespace: &str) -> PathBuf {
-        self.0.join(format!("feeds-{namespace}.json"))
+        self.path.join(format!("feeds-{namespace}.json"))
     }
 
     fn setup(&self, namespace: &str) -> PathBuf {
-        self.0.join(format!("panels-{namespace}.toml"))
+        self.path.join(format!("panels-{namespace}.toml"))
     }
 
     fn memory(&self, namespace: &str) -> PathBuf {
-        self.0.join(format!("memory-{namespace}.json"))
+        self.path.join(format!("memory-{namespace}.json"))
     }
 
     fn recent(&self, namespace: &str) -> PathBuf {
-        self.0.join(format!("recently-viewed-{namespace}.json"))
+        self.path.join(format!("recently-viewed-{namespace}.json"))
     }
 }
 
@@ -320,7 +338,7 @@ enum AccountsUnusable {
 
 impl AccountsFile {
     pub fn open(dir: &StateDir) -> OpenedAccounts {
-        let mut file = Self(WatchedFile::new(dir.accounts(), Access::Private));
+        let mut file = Self(dir.watched(dir.accounts(), Access::Private));
         let (accounts, complaint) = match file.read_anew() {
             Ok(accounts) => (accounts, None),
             Err(AccountsUnusable::LeftAlone(complaint)) => (Accounts::default(), Some(complaint)),
@@ -534,7 +552,7 @@ pub fn forget_workspace(dir: &StateDir, namespace: &str) {
 
     let set_aside = format!("memory-{namespace}.{UNREADABLE}-");
 
-    for entry in std::fs::read_dir(&dir.0).into_iter().flatten().flatten() {
+    for entry in std::fs::read_dir(&dir.path).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with(&set_aside) {
             let _ = std::fs::remove_file(entry.path());
         }
@@ -707,7 +725,7 @@ pub fn save_feeds(dir: &StateDir, namespace: &str, cache: &PersistedCache) {
 }
 
 fn prune_orphan_namespaces(dir: &StateDir, current: &str) {
-    let Ok(entries) = std::fs::read_dir(&dir.0) else {
+    let Ok(entries) = std::fs::read_dir(&dir.path) else {
         return;
     };
 
@@ -754,7 +772,7 @@ pub struct SetupFile(WatchedFile);
 
 impl SetupFile {
     pub fn open(dir: &StateDir, namespace: &str) -> (Self, Result<Setup, String>) {
-        let mut file = Self(WatchedFile::new(dir.setup(namespace), Access::AsFound));
+        let mut file = Self(dir.watched(dir.setup(namespace), Access::AsFound));
         let setup = file.reload();
 
         (file, setup)
@@ -838,7 +856,7 @@ struct Unrecoverable {
 
 impl MemoryFile {
     pub fn open(dir: &StateDir, namespace: &str) -> OpenedMemory {
-        let mut file = Self(WatchedFile::new(dir.memory(namespace), Access::Private));
+        let mut file = Self(dir.watched(dir.memory(namespace), Access::Private));
         let recovered = match file.0.read() {
             Ok(None) => Ok(Recovered::default()),
             Ok(Some(text)) => file.understand(text),
@@ -1435,40 +1453,32 @@ mod tests {
     }
 
     #[test]
-    fn copies_saving_at_the_same_moment_keep_every_login() -> TestResult {
-        const EACH: usize = 50;
+    fn a_save_refused_during_another_copys_keeps_both_logins_once_it_is_free() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let state = StateDir::at(dir.path().into());
+        let state = StateDir::without_pauses(dir.path().into());
+        let mut one = RunningCopy::start(&state);
+        let mut two = RunningCopy::start(&state);
+        one.add("one", "made-up");
+        two.add("two", "made-up");
 
-        let failures = std::thread::scope(|scope| {
-            ["one", "two"]
-                .map(|who| {
-                    let state = &state;
-                    scope.spawn(move || {
-                        let mut copy = RunningCopy::start(state);
+        let held = one.file.0.lock()?;
+        assert!(two.save().is_err());
+        let _ = one.file.save_locked(&one.logins, &held)?;
+        drop(held);
+        two.save()?;
 
-                        (0..EACH)
-                            .filter_map(|index| {
-                                copy.add(&format!("{who}-{index}"), "made-up");
-                                copy.save().err()
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .map(|copy| copy.join().unwrap_or_else(|_| vec!["panicked".into()]))
-                .concat()
-        });
-
-        assert_eq!(failures, Vec::<String>::new());
-        assert_eq!(AccountsFile::open(&state).accounts.accounts.len(), 2 * EACH);
+        assert_eq!(
+            sorted(&AccountsFile::open(&state).accounts),
+            pairs([("one", "made-up"), ("two", "made-up")])
+        );
 
         Ok(())
     }
 
     #[test]
-    fn a_save_waits_only_so_long_for_another_copy() -> TestResult {
+    fn no_file_is_saved_while_another_copy_is_saving() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let state = StateDir::at(dir.path().into());
+        let state = StateDir::without_pauses(dir.path().into());
         let mut copy = RunningCopy::start(&state);
         copy.add("a", "made-up-secret");
         let mut memory = writable(MemoryFile::open(&state, "ns"))?.0;

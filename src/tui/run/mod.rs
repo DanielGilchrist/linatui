@@ -778,10 +778,10 @@ mod tests {
             )),
         );
 
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(rt);
 
         assert!(
-            rx.try_recv().is_err(),
+            rx.recv().await.is_none(),
             "a platform effect dispatches instead of settling as not connected"
         );
 
@@ -1705,7 +1705,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn checks_begun_as_a_removal_is_noticed_all_finish() -> TestResult {
         let ((mut rt, mut rx, _dir), mut app) = in_workspaces(&["a", "b"])?;
         removed_elsewhere(&rt, "a")?;
